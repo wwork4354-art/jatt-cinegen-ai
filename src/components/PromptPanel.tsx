@@ -102,6 +102,7 @@ interface PromptPanelProps {
   openRouterKey: string;
   onOpenRouterKeyChange: (key: string) => void;
   hasGpuKeys: boolean;
+  isAdminUnlocked: boolean;
   onOpenEngineVault: () => void;
   customBackendUrl: string;
   onCustomBackendUrlChange: (url: string) => void;
@@ -225,6 +226,7 @@ export function PromptPanel({
   openRouterKey,
   onOpenRouterKeyChange,
   hasGpuKeys,
+  isAdminUnlocked,
   onOpenEngineVault,
   customBackendUrl,
   onCustomBackendUrlChange,
@@ -902,8 +904,8 @@ export function PromptPanel({
         </div>
       </div>
 
-      {/* Helpful Tip Banner when no HF Token / Gemini Key is entered in Preview */}
-      {!hasGpuKeys && (mode === 'image-to-video' || isLipSyncMode || mode === 'text-to-video') && (
+      {/* Helpful Tip Banner for Admin when no GPU keys are configured */}
+      {isAdminUnlocked && !hasGpuKeys && (mode === 'image-to-video' || isLipSyncMode || mode === 'text-to-video') && (
         <div className="flex flex-col gap-2 rounded-xl border border-amber-400/35 bg-amber-400/[0.08] px-3.5 py-2.5 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
           <span className="leading-relaxed">
             Tip: Deploy to Vercel (where your keys are saved) or paste your Free Hugging Face Token in Engine Settings for real GPU motion!
@@ -1516,14 +1518,16 @@ export function PromptPanel({
               <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
               {strings.renderQuality}
             </span>
-            <button
-              type="button"
-              onClick={onOpenEngineVault}
-              className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-400/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition-colors"
-            >
-              <KeyRound className="h-3 w-3" />
-              <span>HF Token / Vault</span>
-            </button>
+            {isAdminUnlocked && (
+              <button
+                type="button"
+                onClick={onOpenEngineVault}
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-400/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition-colors"
+              >
+                <KeyRound className="h-3 w-3" />
+                <span>HF Token / Vault</span>
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
@@ -1765,42 +1769,44 @@ export function PromptPanel({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={onOpenEngineVault}
-                  className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition-colors"
-                >
-                  <KeyRound className="h-3 w-3" />
-                  <span>API Keys</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsEngineSettingsOpen((open) => !open)}
-                  aria-expanded={isEngineSettingsOpen || videoSourceMode === 'custom-backend'}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
-                    isEngineSettingsOpen ||
-                    videoSourceMode === 'custom-backend' ||
-                    hfToken.trim() ||
-                    digenKey.trim() ||
-                    agnesApiKey.trim() ||
-                    falKey.trim() ||
-                    replicateToken.trim() ||
-                    togetherKey.trim() ||
-                    groqKey.trim() ||
-                    openRouterKey.trim()
-                      ? 'border-cyan-400/45 bg-cyan-400/10 text-cyan-200'
-                      : 'border-white/10 bg-[#0D1118] text-slate-300 hover:border-white/25'
-                  }`}
-                >
-                  <Settings2 className="h-3.5 w-3.5" />
-                  {isEngineSettingsOpen || videoSourceMode === 'custom-backend' ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </div>
+              {isAdminUnlocked && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onOpenEngineVault}
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition-colors"
+                  >
+                    <KeyRound className="h-3 w-3" />
+                    <span>API Keys</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEngineSettingsOpen((open) => !open)}
+                    aria-expanded={isEngineSettingsOpen || videoSourceMode === 'custom-backend'}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                      isEngineSettingsOpen ||
+                      videoSourceMode === 'custom-backend' ||
+                      hfToken.trim() ||
+                      digenKey.trim() ||
+                      agnesApiKey.trim() ||
+                      falKey.trim() ||
+                      replicateToken.trim() ||
+                      togetherKey.trim() ||
+                      groqKey.trim() ||
+                      openRouterKey.trim()
+                        ? 'border-cyan-400/45 bg-cyan-400/10 text-cyan-200'
+                        : 'border-white/10 bg-[#0D1118] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <Settings2 className="h-3.5 w-3.5" />
+                    {isEngineSettingsOpen || videoSourceMode === 'custom-backend' ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -1842,8 +1848,10 @@ export function PromptPanel({
               </button>
             </div>
 
-            {(isEngineSettingsOpen || videoSourceMode === 'custom-backend') && (
+            {((isAdminUnlocked && isEngineSettingsOpen) || videoSourceMode === 'custom-backend') && (
               <div className="space-y-3.5 border-t border-white/[0.08] pt-3">
+                {isAdminUnlocked && (
+                  <>
                 {/* Optional Free Hugging Face Token */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -2287,6 +2295,8 @@ export function PromptPanel({
                     </button>
                   </div>
                 </div>
+                  </>
+                )}
 
                 {/* Custom Backend URL */}
                 <div className="space-y-1.5">

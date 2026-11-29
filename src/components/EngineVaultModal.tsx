@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Cpu, Eye, EyeOff, KeyRound, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Check, Cpu, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { maskApiKey } from '../../shared/securityShield';
 import type { EngineVaultKeys } from '../types/studio';
 
@@ -8,6 +8,7 @@ interface EngineVaultModalProps {
   keys: EngineVaultKeys;
   customBackendUrl: string;
   onSave: (nextKeys: EngineVaultKeys, nextBackendUrl: string) => void;
+  onLockAndHide?: () => void;
   onClose: () => void;
 }
 
@@ -36,6 +37,7 @@ export function EngineVaultModal({
   keys,
   customBackendUrl,
   onSave,
+  onLockAndHide,
   onClose,
 }: EngineVaultModalProps) {
   const [draftGeminiKey, setDraftGeminiKey] = useState(keys.geminiKey);
@@ -627,33 +629,49 @@ export function EngineVaultModal({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
-          <button
-            type="button"
-            onClick={() => {
-              setDraftGeminiKey('');
-              setDraftHfToken('');
-              setDraftSiliconFlowKey('');
-              setDraftPollinationsKey('');
-              setDraftDigenKey('');
-              setDraftAgnesKey('');
-              setDraftFalKey('');
-              setDraftReplicateToken('');
-              setDraftTogetherKey('');
-              setDraftGroqKey('');
-              setDraftOpenRouterKey('');
-              setDraftBackendUrl('');
-            }}
-            className="text-xs font-medium text-slate-400 hover:text-rose-300 transition-colors"
-          >
-            Reset Keys to Default
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setDraftGeminiKey('');
+                setDraftHfToken('');
+                setDraftSiliconFlowKey('');
+                setDraftPollinationsKey('');
+                setDraftDigenKey('');
+                setDraftAgnesKey('');
+                setDraftFalKey('');
+                setDraftReplicateToken('');
+                setDraftTogetherKey('');
+                setDraftGroqKey('');
+                setDraftOpenRouterKey('');
+                setDraftBackendUrl('');
+              }}
+              className="text-xs font-medium text-slate-400 hover:text-rose-300 transition-colors"
+            >
+              Reset Keys to Default
+            </button>
+          </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (onLockAndHide) {
+                  onLockAndHide();
+                } else {
+                  onClose();
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-400/15 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-400/25 transition-colors"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Lock &amp; Hide Admin Vault</span>
+            </button>
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[38px] rounded-xl border border-white/15 bg-white/[0.04] px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white"
+              className="min-h-[38px] rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-slate-300 hover:text-white"
             >
               Cancel
             </button>

@@ -7,6 +7,7 @@ import { CreationsGallery } from './components/CreationsGallery';
 import { ShareModal } from './components/ShareModal';
 import { DeveloperFooter } from './components/DeveloperFooter';
 import { EngineVaultModal } from './components/EngineVaultModal';
+import { AdminVaultPromptModal } from './components/AdminVaultPromptModal';
 import { JattLifetimeStudio } from './components/JattLifetimeStudio';
 import { FilmDirectorPanel } from './components/FilmDirectorPanel';
 import { dataUrlToBlob, deleteCreation, loadCreations, saveCreation } from './lib/creationsDb';
@@ -190,6 +191,8 @@ export default function App() {
     };
   });
   const [isEngineVaultOpen, setIsEngineVaultOpen] = useState(false);
+  const [isAdminVaultPromptOpen, setIsAdminVaultPromptOpen] = useState(false);
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [lipSyncAudioMode, setLipSyncAudioMode] = useState<'upload' | 'tts'>('tts');
   const [lipSyncAudioFile, setLipSyncAudioFile] = useState<File | null>(null);
@@ -420,6 +423,31 @@ export default function App() {
   );
 
   useEffect(() => () => stopTimer(), [stopTimer]);
+
+  const triggerAdminVault = useCallback(() => {
+    if (isAdminUnlocked) {
+      setIsEngineVaultOpen(true);
+    } else {
+      setIsAdminVaultPromptOpen(true);
+    }
+  }, [isAdminUnlocked]);
+
+  const lockAndHideAdminVault = useCallback(() => {
+    setIsEngineVaultOpen(false);
+    setIsAdminVaultPromptOpen(false);
+    setIsAdminUnlocked(false);
+  }, []);
+
+  useEffect(() => {
+    const handleGlobalShortcut = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        triggerAdminVault();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut);
+  }, [triggerAdminVault]);
 
   const activeCreation = useMemo(
     () => creations.find((c) => c.id === activeCreationId) ?? null,
@@ -1867,20 +1895,6 @@ export default function App() {
     }
   }, [activeTab, stopTimer]);
 
-  const configuredKeyCount = [
-    (engineVaultKeys.geminiKey || envGemini).trim(),
-    (engineVaultKeys.hfToken || hfToken || envHf).trim(),
-    (engineVaultKeys.siliconFlowKey || envSf).trim(),
-    (engineVaultKeys.pollinationsKey || envPollinations).trim(),
-    (engineVaultKeys.digenKey || envDigen).trim(),
-    (engineVaultKeys.agnesKey || envAgnes).trim(),
-    (engineVaultKeys.falKey || envFal).trim(),
-    (engineVaultKeys.replicateToken || envReplicate).trim(),
-    (engineVaultKeys.togetherKey || envTogether).trim(),
-    (engineVaultKeys.groqKey || envGroq).trim(),
-    (engineVaultKeys.openRouterKey || envOpenRouter).trim(),
-  ].filter(Boolean).length;
-
   return (
     <div
       dir={langMeta.rtl ? 'rtl' : 'ltr'}
@@ -1894,8 +1908,7 @@ export default function App() {
         }}
         creationsCount={creations.length}
         onResetWorkspace={handleResetWorkspace}
-        onOpenEngineVault={() => setIsEngineVaultOpen(true)}
-        configuredKeyCount={configuredKeyCount}
+        onTriggerAdminVault={triggerAdminVault}
         strings={strings}
         developerAvatarUrl={developerProfile.avatarDataUrl}
       />
@@ -2073,7 +2086,8 @@ export default function App() {
                         (engineVaultKeys.replicateToken || envReplicate).trim() ||
                         (engineVaultKeys.geminiKey || envGemini).trim()
                     )}
-                    onOpenEngineVault={() => setIsEngineVaultOpen(true)}
+                    isAdminUnlocked={isAdminUnlocked}
+                    onOpenEngineVault={triggerAdminVault}
                     customBackendUrl={customBackendUrl}
                     onCustomBackendUrlChange={setCustomBackendUrl}
                     uploadedImageUrl={uploadedImageUrl}
@@ -2195,9 +2209,19 @@ export default function App() {
         onDownload={handleDownload}
       />
 
+      <AdminVaultPromptModal
+        isOpen={isAdminVaultPromptOpen}
+        onUnlockSuccess={() => {
+          setIsAdminVaultPromptOpen(false);
+          setIsAdminUnlocked(true);
+          setIsEngineVaultOpen(true);
+        }}
+        onClose={() => setIsAdminVaultPromptOpen(false)}
+      />
+
       <EngineVaultModal
-        key={`${isEngineVaultOpen}-${engineVaultKeys.geminiKey}-${engineVaultKeys.hfToken}-${engineVaultKeys.siliconFlowKey}-${engineVaultKeys.pollinationsKey ?? ''}-${engineVaultKeys.digenKey ?? ''}-${engineVaultKeys.agnesKey ?? ''}-${engineVaultKeys.falKey ?? ''}-${engineVaultKeys.replicateToken ?? ''}-${engineVaultKeys.togetherKey ?? ''}-${engineVaultKeys.groqKey ?? ''}-${engineVaultKeys.openRouterKey ?? ''}-${customBackendUrl}`}
-        isOpen={isEngineVaultOpen}
+        key={`${isEngineVaultOpen && isAdminUnlocked}-${engineVaultKeys.geminiKey}-${engineVaultKeys.hfToken}-${engineVaultKeys.siliconFlowKey}-${engineVaultKeys.pollinationsKey ?? ''}-${engineVaultKeys.digenKey ?? ''}-${engineVaultKeys.agnesKey ?? ''}-${engineVaultKeys.falKey ?? ''}-${engineVaultKeys.replicateToken ?? ''}-${engineVaultKeys.togetherKey ?? ''}-${engineVaultKeys.groqKey ?? ''}-${engineVaultKeys.openRouterKey ?? ''}-${customBackendUrl}`}
+        isOpen={isEngineVaultOpen && isAdminUnlocked}
         keys={{
           ...engineVaultKeys,
           hfToken: engineVaultKeys.hfToken || hfToken,
@@ -2215,7 +2239,8 @@ export default function App() {
           setHfToken(nextKeys.hfToken);
           setCustomBackendUrl(nextBackendUrl);
         }}
-        onClose={() => setIsEngineVaultOpen(false)}
+        onLockAndHide={lockAndHideAdminVault}
+        onClose={lockAndHideAdminVault}
       />
 
       <DeveloperFooter

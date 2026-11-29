@@ -1,4 +1,4 @@
-import { KeyRound } from 'lucide-react';
+import { useRef } from 'react';
 import type { UIStrings } from '../lib/i18n';
 import type { StudioTab } from '../types/studio';
 
@@ -7,8 +7,7 @@ interface TopNavProps {
   onSelectTab: (tab: StudioTab) => void;
   creationsCount: number;
   onResetWorkspace: () => void;
-  onOpenEngineVault: () => void;
-  configuredKeyCount: number;
+  onTriggerAdminVault: () => void;
   strings: UIStrings;
   developerAvatarUrl?: string | null;
 }
@@ -18,11 +17,25 @@ export function TopNav({
   onSelectTab,
   creationsCount,
   onResetWorkspace,
-  onOpenEngineVault,
-  configuredKeyCount,
+  onTriggerAdminVault,
   strings,
   developerAvatarUrl,
 }: TopNavProps) {
+  const logoTapsRef = useRef<number[]>([]);
+
+  const handleLogoTap = () => {
+    const now = Date.now();
+    const recent = logoTapsRef.current.filter((t) => now - t < 2500);
+    recent.push(now);
+    if (recent.length >= 5) {
+      logoTapsRef.current = [];
+      onTriggerAdminVault();
+      return;
+    }
+    logoTapsRef.current = recent;
+    onSelectTab('text-to-video');
+  };
+
   const navItems: { id: StudioTab; label: string }[] = [
     { id: 'text-to-video', label: strings.navTextToVideo },
     { id: 'image-to-video', label: strings.navImageToVideo },
@@ -36,12 +49,12 @@ export function TopNav({
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#07090E]/95">
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
-        {/* Zone 1: Brand Wordmark + Developer Badge */}
+        {/* Zone 1: Brand Wordmark (5 quick taps trigger Secret Admin Key Vault) + Developer Badge */}
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => onSelectTab('text-to-video')}
-            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-cyan-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-md px-1"
+            onClick={handleLogoTap}
+            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-cyan-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-md px-1 select-none"
           >
             Jatt CineGen AI
           </button>
@@ -90,24 +103,8 @@ export function TopNav({
           })}
         </nav>
 
-        {/* Zone 3: Engine Keys Vault & New Canvas */}
+        {/* Zone 3: New Canvas (API Keys button intentionally hidden from public UI) */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenEngineVault}
-            title="AI Engines & Free API Keys"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-3 py-2 text-xs font-semibold text-cyan-200 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-400/60 hover:bg-cyan-400/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-          >
-            <KeyRound className="h-3.5 w-3.5 text-cyan-300" />
-            <span className="hidden sm:inline">AI Engines &amp; Keys</span>
-            <span className="sm:hidden">Engines</span>
-            {configuredKeyCount > 0 && (
-              <span className="rounded bg-cyan-400/25 px-1.5 py-0.5 text-[10px] font-mono text-cyan-100">
-                {configuredKeyCount}
-              </span>
-            )}
-          </button>
-
           <button
             type="button"
             onClick={onResetWorkspace}

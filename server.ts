@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -276,6 +277,7 @@ async function startServer() {
   app.use(express.json({ limit: '50mb' }));
   app.use(
     [
+      '/api/admin/verify-vault-pin',
       '/api/enhance-prompt',
       '/api/generate-dialogue',
       '/api/translate-prompt',
@@ -287,6 +289,61 @@ async function startServer() {
     ],
     enforceApiRateLimit
   );
+
+  const ADMIN_VAULT_SALT = 'jatt-cinegen-vault-v1';
+  const DEFAULT_ADMIN_SCRYPT_HEX =
+    '8a9514df5c2139c6bb944139ce03d02d98d6ec694072c3f2dca1ef9c458a51df';
+  const adminPinLockouts = new Map<string, number>();
+
+  app.post('/api/admin/verify-vault-pin', (req, res) => {
+    const forwarded =
+      typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : '';
+    const clientIp = forwarded || req.ip || 'unknown';
+    const now = Date.now();
+    const lockedUntil = adminPinLockouts.get(clientIp) ?? 0;
+
+    if (lockedUntil > now) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
+      res.status(403).json({
+        unlocked: false,
+        error: 'Access Denied: Admin Only',
+        retryAfterSeconds,
+      });
+      return;
+    }
+
+    const rawPin = typeof (req.body as { pin?: unknown })?.pin === 'string'
+      ? (req.body as { pin: string }).pin.trim()
+      : '';
+
+    const envPin = (process.env.ADMIN_VAULT_PIN || '').trim();
+    const expectedHashBuf = envPin
+      ? crypto.scryptSync(envPin, ADMIN_VAULT_SALT, 32)
+      : Buffer.from(DEFAULT_ADMIN_SCRYPT_HEX, 'hex');
+    const submittedHashBuf = rawPin
+      ? crypto.scryptSync(rawPin, ADMIN_VAULT_SALT, 32)
+      : Buffer.alloc(32);
+
+    const isMatch =
+      rawPin.length > 0 &&
+      submittedHashBuf.length === expectedHashBuf.length &&
+      crypto.timingSafeEqual(submittedHashBuf, expectedHashBuf);
+
+    if (!isMatch) {
+      adminPinLockouts.set(clientIp, now + 60_000);
+      res.status(403).json({
+        unlocked: false,
+        error: 'Access Denied: Admin Only',
+        retryAfterSeconds: 60,
+      });
+      return;
+    }
+
+    adminPinLockouts.delete(clientIp);
+    res.json({ unlocked: true });
+  });
 
   // 1. Magic Enhance Prompt using Gemini -> Groq (llama-3.3-70b-versatile) -> OpenRouter (free models) -> Together AI
   app.post('/api/enhance-prompt', async (req, res) => {
