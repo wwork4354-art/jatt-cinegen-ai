@@ -481,22 +481,6 @@ export function AdminPaymentApprovalModal({
           <button
             type="button"
             onClick={() => {
-              setActiveTab('payments');
-              setErrorMsg(null);
-            }}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors tabular-nums ${
-              activeTab === 'payments'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Crown className="h-3.5 w-3.5" />
-            <span>Payment Approvals ({pendingCount})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
               setActiveTab('api-keys');
               setErrorMsg(null);
             }}
@@ -507,7 +491,23 @@ export function AdminPaymentApprovalModal({
             }`}
           >
             <KeyRound className="h-3.5 w-3.5" />
-            <span>API Keys Manager (11 Keys · {activeKeysCount}/11)</span>
+            <span>11 API Keys Manager ({activeKeysCount}/11)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('payments');
+              setErrorMsg(null);
+            }}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors tabular-nums ${
+              activeTab === 'payments'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Crown className="h-3.5 w-3.5" />
+            <span>Rs. 300 Payment Approvals ({pendingCount})</span>
           </button>
         </div>
 

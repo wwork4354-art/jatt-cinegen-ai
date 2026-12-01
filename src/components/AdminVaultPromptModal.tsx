@@ -4,7 +4,7 @@ import { Eye, EyeOff, Lock, ShieldAlert, Unlock, X } from 'lucide-react';
 const ADMIN_LOCKOUT_STORAGE_KEY = 'jatt_cinegen_admin_lockout_until';
 const VAULT_SALT = 'jatt-cinegen-vault-v1';
 const EXPECTED_SHA256_HEX =
-  'c21116d17961424a60b0e2a58445e0bee2c5d2cc3a7a00a56471d376eb0eae44';
+  '8d5242ba045c565c6f793df9f96ddd7b9e4544ece830bbb8465ea6dc07f786eb';
 
 async function verifyPinClientFallback(pin: string): Promise<boolean> {
   if (typeof window === 'undefined' || !window.crypto?.subtle) return false;
@@ -192,10 +192,10 @@ export function AdminVaultPromptModal({
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-white">
-                Secret Admin Key Vault
+                Admin Panel Unlock
               </h2>
               <p className="text-[11px] text-slate-400">
-                Enter Admin PIN to manage API Engines &amp; Keys
+                Enter Admin PIN to access 11 API Keys Manager &amp; Rs. 300 Payment Approvals
               </p>
             </div>
           </div>

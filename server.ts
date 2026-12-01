@@ -322,7 +322,7 @@ async function startServer() {
 
   const ADMIN_VAULT_SALT = 'jatt-cinegen-vault-v1';
   const DEFAULT_ADMIN_SCRYPT_HEX =
-    '8a9514df5c2139c6bb944139ce03d02d98d6ec694072c3f2dca1ef9c458a51df';
+    'cdb06a26c3cb106a42985d51599016333dc7947ad5545b57c12ce426ea52ddf4';
   const adminPinLockouts = new Map<string, number>();
 
   app.post('/api/admin/verify-vault-pin', (req, res) => {
