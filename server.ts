@@ -25,6 +25,30 @@ import {
   validateExternalEndpointUrl,
   validateSafePromptAndScript,
 } from './shared/securityShield.ts';
+import {
+  approvePaymentRequest,
+  consumeGenerationQuota,
+  createAdminVoucher,
+  expireClientSubscriptionOnServer,
+  getAdminEngineKeys,
+  getLatestPaymentForClient,
+  getOrEvaluateClientSubscription,
+  isDeviceOrClientProActive,
+  issueAdminSessionToken,
+  listAllPaymentsAndVouchers,
+  redeemVoucherCode,
+  rejectPaymentRequest,
+  resolveServerApiKey,
+  revokeAdminSessionToken,
+  saveAdminEngineKeys,
+  submitPaymentRequest,
+  verifyAdminSessionToken,
+  type StoredEngineKeys,
+} from './server/subscriptionStore.ts';
+import {
+  PRO_DURATION_LOCKED_MESSAGE,
+  type PaymentMethod,
+} from './shared/subscriptionTypes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,12 +61,12 @@ type AspectRatio = '16:9' | '9:16' | '1:1';
 type StylePreset = 'realistic' | 'anime' | '3d-render' | 'cinematic' | 'none';
 
 function getGeminiClient(overrideKey?: string): GoogleGenAI {
-  const apiKey = (
-    overrideKey?.trim() ||
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
-    ''
-  ).trim();
+  const apiKey = resolveServerApiKey(
+    overrideKey,
+    'geminiKey',
+    'GEMINI_API_KEY',
+    'VITE_GEMINI_API_KEY'
+  );
   if (!apiKey) {
     throw new Error(
       'GEMINI_API_KEY is not configured. Add a free-tier Gemini API key or Together AI key in Engine Settings to use Magic Enhance Prompt.'
@@ -278,6 +302,12 @@ async function startServer() {
   app.use(
     [
       '/api/admin/verify-vault-pin',
+      '/api/admin/payments',
+      '/api/admin/vouchers',
+      '/api/admin/engine-keys',
+      '/api/payments/submit',
+      '/api/vouchers/redeem',
+      '/api/subscription',
       '/api/enhance-prompt',
       '/api/generate-dialogue',
       '/api/translate-prompt',
@@ -342,7 +372,198 @@ async function startServer() {
     }
 
     adminPinLockouts.delete(clientIp);
-    res.json({ unlocked: true });
+    const adminToken = issueAdminSessionToken();
+    res.json({ unlocked: true, adminToken });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    revokeAdminSessionToken(req.headers.authorization);
+    res.json({ ok: true });
+  });
+
+  // Subscription & JazzCash / EasyPaisa Payment Verification APIs
+  app.get('/api/subscription/status', (req, res) => {
+    const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : '';
+    const deviceFingerprint =
+      typeof req.query.deviceFingerprint === 'string' ? req.query.deviceFingerprint : '';
+    const subscription = getOrEvaluateClientSubscription(clientId, deviceFingerprint);
+    const latestPayment = getLatestPaymentForClient(clientId, deviceFingerprint);
+    res.json({
+      subscription,
+      latestPayment: latestPayment
+        ? {
+            id: latestPayment.id,
+            status: latestPayment.status,
+            tid: latestPayment.tid,
+            paymentMethod: latestPayment.paymentMethod,
+            amountPkr: latestPayment.amountPkr,
+            createdAt: latestPayment.createdAt,
+            reviewedAt: latestPayment.reviewedAt,
+            adminNote: latestPayment.adminNote ?? null,
+          }
+        : null,
+    });
+  });
+
+  app.post('/api/subscription/consume', (req, res) => {
+    const body = (req.body || {}) as {
+      clientId?: string;
+      deviceFingerprint?: string;
+      duration?: '5s' | '10s' | '15s';
+      kind?: 'video' | 'image';
+    };
+    const result = consumeGenerationQuota({
+      clientId: typeof body.clientId === 'string' ? body.clientId : '',
+      deviceFingerprint:
+        typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '',
+      duration:
+        body.duration === '10s' || body.duration === '15s' ? body.duration : '5s',
+      kind: body.kind === 'image' ? 'image' : 'video',
+    });
+
+    if (!result.allowed) {
+      res.status(403).json({
+        allowed: false,
+        reason: result.reason,
+        error: result.message,
+        subscription: result.subscription,
+      });
+      return;
+    }
+
+    res.json({
+      allowed: true,
+      subscription: result.subscription,
+    });
+  });
+
+  app.post('/api/subscription/expire', (req, res) => {
+    const body = (req.body || {}) as { clientId?: unknown; deviceFingerprint?: unknown };
+    const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+    const deviceFingerprint =
+      typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '';
+    const subscription = expireClientSubscriptionOnServer(clientId, deviceFingerprint);
+    res.json({ subscription });
+  });
+
+  app.post('/api/payments/submit', (req, res) => {
+    const body = (req.body || {}) as {
+      clientId?: string;
+      deviceFingerprint?: string;
+      payerName?: string;
+      paymentMethod?: PaymentMethod;
+      senderPhone?: string;
+      tid?: string;
+      screenshotDataUrl?: string | null;
+    };
+
+    const result = submitPaymentRequest({
+      clientId: body.clientId || '',
+      deviceFingerprint: body.deviceFingerprint || '',
+      payerName: body.payerName || '',
+      paymentMethod: body.paymentMethod === 'easypaisa' ? 'easypaisa' : 'jazzcash',
+      senderPhone: body.senderPhone || '',
+      tid: body.tid || '',
+      screenshotDataUrl: body.screenshotDataUrl ?? null,
+    });
+
+    if (!result.ok || !result.record) {
+      res.status(400).json({ error: result.error || 'Could not submit payment request.' });
+      return;
+    }
+
+    res.status(201).json({
+      ok: true,
+      payment: {
+        id: result.record.id,
+        status: result.record.status,
+        tid: result.record.tid,
+        paymentMethod: result.record.paymentMethod,
+        amountPkr: result.record.amountPkr,
+        createdAt: result.record.createdAt,
+      },
+    });
+  });
+
+  app.post('/api/vouchers/redeem', (req, res) => {
+    const body = (req.body || {}) as {
+      code?: string;
+      clientId?: string;
+      deviceFingerprint?: string;
+    };
+    const result = redeemVoucherCode(
+      body.code || '',
+      body.clientId || '',
+      body.deviceFingerprint || ''
+    );
+    if (!result.ok || !result.subscription) {
+      res.status(400).json({ error: result.error || 'Invalid voucher code.' });
+      return;
+    }
+    res.json({ ok: true, subscription: result.subscription });
+  });
+
+  const requireAdminAuth = (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (!verifyAdminSessionToken(req.headers.authorization)) {
+      res.status(401).json({ error: 'Access Denied: Admin authentication required.' });
+      return;
+    }
+    next();
+  };
+
+  app.get('/api/admin/payments', requireAdminAuth, (_req, res) => {
+    const data = listAllPaymentsAndVouchers();
+    res.json(data);
+  });
+
+  app.post('/api/admin/payments/:id/approve', requireAdminAuth, (req, res) => {
+    const paymentId = String(req.params.id || '').trim();
+    const result = approvePaymentRequest(paymentId);
+    if (!result.ok) {
+      res.status(404).json({ error: result.error || 'Payment request not found.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/payments/:id/reject', requireAdminAuth, (req, res) => {
+    const paymentId = String(req.params.id || '').trim();
+    const note =
+      typeof (req.body as { note?: unknown })?.note === 'string'
+        ? (req.body as { note: string }).note
+        : undefined;
+    const result = rejectPaymentRequest(paymentId, note);
+    if (!result.ok) {
+      res.status(404).json({ error: result.error || 'Payment request not found.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/vouchers/generate', requireAdminAuth, (req, res) => {
+    const note =
+      typeof (req.body as { note?: unknown })?.note === 'string'
+        ? (req.body as { note: string }).note
+        : undefined;
+    const voucher = createAdminVoucher(note);
+    res.status(201).json({ ok: true, voucher });
+  });
+
+  app.get('/api/admin/engine-keys', requireAdminAuth, (_req, res) => {
+    res.json(getAdminEngineKeys());
+  });
+
+  app.put('/api/admin/engine-keys', requireAdminAuth, (req, res) => {
+    const body = (req.body || {}) as {
+      keys?: Partial<StoredEngineKeys>;
+      customBackendUrl?: string;
+    };
+    const saved = saveAdminEngineKeys(body.keys || {}, body.customBackendUrl);
+    res.json({ ok: true, ...saved });
   });
 
   // 1. Magic Enhance Prompt using Gemini -> Groq (llama-3.3-70b-versatile) -> OpenRouter (free models) -> Together AI
@@ -435,24 +656,24 @@ async function startServer() {
 
       const userPrompt = `Enhance this creative prompt for ${targetFormat}: "${cleanPrompt}". ${styleHint} ${cameraHint}`.trim();
 
-      const resolvedGroqKey = (
-        groqKey?.trim() ||
-        process.env.VITE_GROQ_API_KEY ||
-        process.env.GROQ_API_KEY ||
-        ''
-      ).trim();
-      const resolvedOpenRouterKey = (
-        openRouterKey?.trim() ||
-        process.env.VITE_OPENROUTER_API_KEY ||
-        process.env.OPENROUTER_API_KEY ||
-        ''
-      ).trim();
-      const resolvedTogetherKey = (
-        togetherKey?.trim() ||
-        process.env.VITE_TOGETHER_API_KEY ||
-        process.env.TOGETHER_API_KEY ||
-        ''
-      ).trim();
+      const resolvedGroqKey = resolveServerApiKey(
+        groqKey,
+        'groqKey',
+        'VITE_GROQ_API_KEY',
+        'GROQ_API_KEY'
+      );
+      const resolvedOpenRouterKey = resolveServerApiKey(
+        openRouterKey,
+        'openRouterKey',
+        'VITE_OPENROUTER_API_KEY',
+        'OPENROUTER_API_KEY'
+      );
+      const resolvedTogetherKey = resolveServerApiKey(
+        togetherKey,
+        'togetherKey',
+        'VITE_TOGETHER_API_KEY',
+        'TOGETHER_API_KEY'
+      );
 
       let enhancedPrompt = '';
       let lastError: unknown = null;
@@ -677,9 +898,30 @@ async function startServer() {
         .map((c) => `${c.name} (${c.gender}, ${c.ageTone}, lang=${c.languageId})`)
         .join(', ')}. Generate engaging back-and-forth dialogue lines.`;
 
-      const resolvedGroqKey = (groqKey?.trim() || process.env.VITE_GROQ_API_KEY || process.env.GROQ_API_KEY || '').trim();
-      const resolvedOpenRouterKey = (openRouterKey?.trim() || process.env.VITE_OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
-      const resolvedTogetherKey = (togetherKey?.trim() || process.env.VITE_TOGETHER_API_KEY || process.env.TOGETHER_API_KEY || '').trim();
+      const resolvedGroqKey = resolveServerApiKey(
+        groqKey,
+        'groqKey',
+        'VITE_GROQ_API_KEY',
+        'GROQ_API_KEY'
+      );
+      const resolvedOpenRouterKey = resolveServerApiKey(
+        openRouterKey,
+        'openRouterKey',
+        'VITE_OPENROUTER_API_KEY',
+        'OPENROUTER_API_KEY'
+      );
+      const resolvedTogetherKey = resolveServerApiKey(
+        togetherKey,
+        'togetherKey',
+        'VITE_TOGETHER_API_KEY',
+        'TOGETHER_API_KEY'
+      );
+      const resolvedGeminiKey = resolveServerApiKey(
+        geminiKey,
+        'geminiKey',
+        'GEMINI_API_KEY',
+        'VITE_GEMINI_API_KEY'
+      );
 
       let generatedLines: Array<{ speakerName: string; dialogue: string; sceneAction: string }> | null = null;
 
@@ -701,9 +943,9 @@ async function startServer() {
         return cleaned.length > 0 ? cleaned : null;
       };
 
-      if (geminiKey?.trim() || process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY) {
+      if (resolvedGeminiKey) {
         try {
-          const ai = getGeminiClient(geminiKey);
+          const ai = getGeminiClient(resolvedGeminiKey);
           const response = await ai.models.generateContent({
             model: 'gemini-4-hydrogen',
             contents: usrPrompt,
@@ -809,9 +1051,15 @@ async function startServer() {
         'You are a multilingual translator specializing in South Asian, Middle Eastern, East Asian, and European languages (including Urdu, Gurmukhi Punjabi pa-IN, Shahmukhi Punjabi pa-PK, Faisalabadi Funny Punjabi slang & jugat-baazi pa-FSD, Saraiki, Pashto, Balochi, Sindhi, Tamil, Telugu, Hindi, Bengali, Persian, Arabic, Marathi, Sanskrit, Russian, Chinese). Translate accurately to natural descriptive English. Return ONLY the translated English text.';
       const usrPrompt = `Translate this visual image/video generation prompt${langNote} into clear, vivid, natural English suitable for an AI image/video generator. If it is already English, refine grammar slightly without losing any meaning. Return ONLY the English prompt with no quotes or explanation:\n\n${cleanPrompt}`;
 
-      if (geminiKey?.trim() || process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY) {
+      const resolvedGeminiForTranslate = resolveServerApiKey(
+        geminiKey,
+        'geminiKey',
+        'GEMINI_API_KEY',
+        'VITE_GEMINI_API_KEY'
+      );
+      if (resolvedGeminiForTranslate) {
         try {
-          const ai = getGeminiClient(geminiKey);
+          const ai = getGeminiClient(resolvedGeminiForTranslate);
           const response = await ai.models.generateContent({
             model: 'gemini-4-hydrogen',
             contents: usrPrompt,
@@ -831,12 +1079,12 @@ async function startServer() {
         }
       }
 
-      const resolvedGroqKey = (
-        groqKey?.trim() ||
-        process.env.VITE_GROQ_API_KEY ||
-        process.env.GROQ_API_KEY ||
-        ''
-      ).trim();
+      const resolvedGroqKey = resolveServerApiKey(
+        groqKey,
+        'groqKey',
+        'VITE_GROQ_API_KEY',
+        'GROQ_API_KEY'
+      );
       if (resolvedGroqKey) {
         try {
           const translated = await enhancePromptWithGroq({
@@ -855,12 +1103,12 @@ async function startServer() {
         }
       }
 
-      const resolvedOpenRouterKey = (
-        openRouterKey?.trim() ||
-        process.env.VITE_OPENROUTER_API_KEY ||
-        process.env.OPENROUTER_API_KEY ||
-        ''
-      ).trim();
+      const resolvedOpenRouterKey = resolveServerApiKey(
+        openRouterKey,
+        'openRouterKey',
+        'VITE_OPENROUTER_API_KEY',
+        'OPENROUTER_API_KEY'
+      );
       if (resolvedOpenRouterKey) {
         try {
           const translated = await enhancePromptWithOpenRouter({
@@ -921,12 +1169,12 @@ async function startServer() {
         return;
       }
 
-      const apiKey = (
-        groqKey?.trim() ||
-        process.env.VITE_GROQ_API_KEY ||
-        process.env.GROQ_API_KEY ||
-        ''
-      ).trim();
+      const apiKey = resolveServerApiKey(
+        groqKey,
+        'groqKey',
+        'VITE_GROQ_API_KEY',
+        'GROQ_API_KEY'
+      );
       if (!apiKey) {
         res.status(400).json({ error: 'Groq Free API Key is not configured.' });
         return;
@@ -1050,18 +1298,18 @@ async function startServer() {
         lastError = err;
       }
 
-      const resolvedGroqKey = (
-        groqKey?.trim() ||
-        process.env.VITE_GROQ_API_KEY ||
-        process.env.GROQ_API_KEY ||
-        ''
-      ).trim();
-      const resolvedOpenRouterKey = (
-        openRouterKey?.trim() ||
-        process.env.VITE_OPENROUTER_API_KEY ||
-        process.env.OPENROUTER_API_KEY ||
-        ''
-      ).trim();
+      const resolvedGroqKey = resolveServerApiKey(
+        groqKey,
+        'groqKey',
+        'VITE_GROQ_API_KEY',
+        'GROQ_API_KEY'
+      );
+      const resolvedOpenRouterKey = resolveServerApiKey(
+        openRouterKey,
+        'openRouterKey',
+        'VITE_OPENROUTER_API_KEY',
+        'OPENROUTER_API_KEY'
+      );
 
       if (!scenes && (resolvedGroqKey || resolvedOpenRouterKey)) {
         const jsonPrompt = `${userInstr}\n\nRespond strictly with JSON object: {"scenes":["scene 1","scene 2","scene 3"]}`;
@@ -1128,12 +1376,12 @@ async function startServer() {
         return;
       }
 
-      const apiKey = (
-        togetherKey?.trim() ||
-        process.env.VITE_TOGETHER_API_KEY ||
-        process.env.TOGETHER_API_KEY ||
-        ''
-      ).trim();
+      const apiKey = resolveServerApiKey(
+        togetherKey,
+        'togetherKey',
+        'VITE_TOGETHER_API_KEY',
+        'TOGETHER_API_KEY'
+      );
 
       if (!apiKey) {
         res.status(400).json({ error: 'Together AI key is not configured.' });
@@ -1250,6 +1498,8 @@ async function startServer() {
       falKey,
       replicateToken,
       digenKey,
+      clientId,
+      deviceFingerprint,
     } = req.body as {
       prompt?: string;
       mode?: HfVideoMode;
@@ -1266,6 +1516,8 @@ async function startServer() {
       falKey?: string;
       replicateToken?: string;
       digenKey?: string;
+      clientId?: string;
+      deviceFingerprint?: string;
     };
 
     const promptCheck = validateSafePromptAndScript(prompt || '', 'Prompt');
@@ -1287,6 +1539,13 @@ async function startServer() {
     const safeRatio: HfAspectRatio =
       aspectRatio === '9:16' || aspectRatio === '1:1' ? aspectRatio : '16:9';
     const safeDuration = duration === '10s' || duration === '15s' ? duration : '5s';
+    if (
+      (safeDuration === '10s' || safeDuration === '15s') &&
+      !isDeviceOrClientProActive(clientId, deviceFingerprint)
+    ) {
+      res.status(403).json({ error: PRO_DURATION_LOCKED_MESSAGE });
+      return;
+    }
     const safeSeed = typeof seed === 'number' && Number.isFinite(seed) ? Math.floor(seed) : undefined;
 
     const styleSuffix =
@@ -1364,14 +1623,14 @@ async function startServer() {
           seed: safeSeed,
           imageDataUrl,
           publicOrigin,
-          geminiKey,
-          hfToken,
-          siliconFlowKey,
-          pollinationsKey,
-          agnesKey,
-          falKey,
-          replicateToken,
-          digenKey,
+          geminiKey: resolveServerApiKey(geminiKey, 'geminiKey', 'GEMINI_API_KEY', 'VITE_GEMINI_API_KEY') || undefined,
+          hfToken: resolveServerApiKey(hfToken, 'hfToken', 'HF_TOKEN', 'VITE_HF_TOKEN') || undefined,
+          siliconFlowKey: resolveServerApiKey(siliconFlowKey, 'siliconFlowKey', 'SILICONFLOW_API_KEY', 'VITE_SILICONFLOW_KEY') || undefined,
+          pollinationsKey: resolveServerApiKey(pollinationsKey, 'pollinationsKey', 'POLLINATIONS_API_KEY', 'VITE_POLLINATIONS_KEY', 'VITE_POLLINATIONS_API_KEY') || undefined,
+          agnesKey: resolveServerApiKey(agnesKey, 'agnesKey', 'AGNES_API_KEY', 'VITE_AGNES_API_KEY') || undefined,
+          falKey: resolveServerApiKey(falKey, 'falKey', 'FAL_KEY', 'VITE_FAL_KEY') || undefined,
+          replicateToken: resolveServerApiKey(replicateToken, 'replicateToken', 'REPLICATE_API_TOKEN', 'VITE_REPLICATE_API_TOKEN') || undefined,
+          digenKey: resolveServerApiKey(digenKey, 'digenKey', 'DIGEN_API_KEY', 'VITE_DIGEN_API_KEY') || undefined,
           isAborted: () => aborted,
           onEvent: (event) => {
             sendEvent(event);
@@ -1387,7 +1646,7 @@ async function startServer() {
           message:
             err instanceof Error
               ? redactSecrets(err.message)
-              : 'Video API endpoints timed out. Please add a Pollinations or Hugging Face key in API Keys and retry.',
+              : 'Video endpoints timed out — switching to free CineGen motion renderer.',
         });
       }
     } finally {
@@ -1602,9 +1861,9 @@ async function startServer() {
       await generateLipSyncVideo({
         imageDataUrl,
         audioDataUrl,
-        hfToken,
-        replicateToken,
-        digenKey,
+        hfToken: resolveServerApiKey(hfToken, 'hfToken', 'HF_TOKEN', 'VITE_HF_TOKEN') || undefined,
+        replicateToken: resolveServerApiKey(replicateToken, 'replicateToken', 'REPLICATE_API_TOKEN', 'VITE_REPLICATE_API_TOKEN') || undefined,
+        digenKey: resolveServerApiKey(digenKey, 'digenKey', 'DIGEN_API_KEY', 'VITE_DIGEN_API_KEY') || undefined,
         isAborted: () => aborted,
         onEvent: (event) => {
           sendEvent(event);
@@ -1682,6 +1941,8 @@ async function startServer() {
         cameraMotion,
         quality,
         imageDataUrl,
+        clientId,
+        deviceFingerprint,
       } = req.body as {
         backendUrl?: string;
         mode?: StudioMode;
@@ -1692,10 +1953,20 @@ async function startServer() {
         cameraMotion?: string;
         quality?: '1080p' | '720p' | '4k';
         imageDataUrl?: string;
+        clientId?: string;
+        deviceFingerprint?: string;
       };
 
       if (!backendUrl?.trim()) {
         res.status(400).json({ error: 'Custom backend URL is required.' });
+        return;
+      }
+
+      if (
+        (duration === '10s' || duration === '15s') &&
+        !isDeviceOrClientProActive(clientId, deviceFingerprint)
+      ) {
+        res.status(403).json({ error: PRO_DURATION_LOCKED_MESSAGE });
         return;
       }
 

@@ -1,5 +1,11 @@
 import { useRef } from 'react';
+import { Crown, ShieldCheck } from 'lucide-react';
 import type { UIStrings } from '../lib/i18n';
+import {
+  getProRemainingStats,
+  isProCurrentlyActive,
+} from '../lib/subscriptionClient';
+import type { UserSubscriptionState } from '../../shared/subscriptionTypes';
 import type { StudioTab } from '../types/studio';
 
 interface TopNavProps {
@@ -8,6 +14,10 @@ interface TopNavProps {
   creationsCount: number;
   onResetWorkspace: () => void;
   onTriggerAdminVault: () => void;
+  onOpenProModal: () => void;
+  onOpenAdminApprovals: () => void;
+  isAdminUnlocked: boolean;
+  subscription: UserSubscriptionState;
   strings: UIStrings;
   developerAvatarUrl?: string | null;
 }
@@ -18,6 +28,10 @@ export function TopNav({
   creationsCount,
   onResetWorkspace,
   onTriggerAdminVault,
+  onOpenProModal,
+  onOpenAdminApprovals,
+  isAdminUnlocked,
+  subscription,
   strings,
   developerAvatarUrl,
 }: TopNavProps) {
@@ -46,10 +60,13 @@ export function TopNav({
     { id: 'creations', label: strings.navMyCreations },
   ];
 
+  const isProActive = isProCurrentlyActive(subscription);
+  const proStats = getProRemainingStats(subscription);
+
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#07090E]/95">
-      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
-        {/* Zone 1: Brand Wordmark (5 quick taps trigger Secret Admin Key Vault) + Developer Badge */}
+      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
+        {/* Zone 1: Brand Wordmark (5 quick taps trigger Secret Admin Key Vault) */}
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
@@ -72,7 +89,7 @@ export function TopNav({
         {/* Zone 2: Concise Single-Line Navigation Links */}
         <nav
           aria-label="Studio modes"
-          className="hidden xl:flex items-center gap-3 2xl:gap-4"
+          className="hidden xl:flex items-center gap-2.5 2xl:gap-4"
         >
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
@@ -87,7 +104,7 @@ export function TopNav({
                 type="button"
                 onClick={() => onSelectTab(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative py-2 text-xs 2xl:text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-sm ${
+                className={`relative py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-sm ${
                   isActive ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
@@ -103,12 +120,57 @@ export function TopNav({
           })}
         </nav>
 
-        {/* Zone 3: New Canvas (API Keys button intentionally hidden from public UI) */}
+        {/* Zone 3: Pro Subscription CTA / Live Countdown + New Canvas (API Keys button stays hidden unless Admin unlocked) */}
         <div className="flex items-center gap-2 shrink-0">
+          {isAdminUnlocked && (
+            <button
+              type="button"
+              onClick={onOpenAdminApprovals}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 whitespace-nowrap shrink-0 hover:bg-cyan-400/25 transition-colors"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Admin Approvals</span>
+            </button>
+          )}
+
+          {isProActive ? (
+            <button
+              type="button"
+              onClick={onOpenProModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-200 whitespace-nowrap shrink-0 tabular-nums hover:bg-emerald-500/25 transition-colors"
+            >
+              <Crown className="h-3.5 w-3.5 text-emerald-300" />
+              <span>{proStats.label}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenProModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 whitespace-nowrap shrink-0 hover:bg-amber-300 transition-colors"
+            >
+              <Crown className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {subscription.planStatus === 'expired'
+                  ? 'Renew Pro (Rs. 300)'
+                  : 'Buy 1-Month Pro (Rs. 300)'}
+              </span>
+            </button>
+          )}
+
+          {!isProActive && (
+            <span className="hidden md:inline-block text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap shrink-0">
+              {subscription.credits > 0
+                ? `${subscription.credits}/${subscription.dailyFreeTotal} Free 5s${
+                    subscription.isDayOne ? ' · Day 1' : ' Today'
+                  }`
+                : `0/${subscription.dailyFreeTotal} Free Today`}
+            </span>
+          )}
+
           <button
             type="button"
             onClick={onResetWorkspace}
-            className="min-h-[40px] rounded-lg border border-white/15 bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-400/50 hover:bg-cyan-400/10 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            className="min-h-[38px] rounded-lg border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-400/50 hover:bg-cyan-400/10 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
             {strings.newCanvas}
           </button>

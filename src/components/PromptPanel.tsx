@@ -12,6 +12,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Music,
@@ -120,6 +121,11 @@ interface PromptPanelProps {
   voiceReadbackEnabled: boolean;
   onVoiceReadbackChange: (enabled: boolean) => void;
   cooldownSeconds: number;
+  isProActive: boolean;
+  freeQuotaRemaining: number;
+  freeQuotaTotal: number;
+  isDayOne: boolean;
+  onProDurationBlocked: () => void;
   onSecurityAlert: (message: string) => void;
   isGenerating: boolean;
   onGenerate: (overridePrompt?: string) => void;
@@ -244,6 +250,11 @@ export function PromptPanel({
   voiceReadbackEnabled,
   onVoiceReadbackChange,
   cooldownSeconds,
+  isProActive,
+  freeQuotaRemaining,
+  freeQuotaTotal,
+  isDayOne,
+  onProDurationBlocked,
   onSecurityAlert,
   isGenerating,
   onGenerate,
@@ -1573,30 +1584,54 @@ export function PromptPanel({
       {/* Video-specific Controls */}
       {isVideoMode && (
         <div className="space-y-4 border-t border-white/[0.08] pt-4">
-          {/* Duration */}
+          {/* Duration (5s Free vs 10s/15s Pro) */}
           <div className="space-y-2">
-            <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-300">
-              <Clock className="h-3.5 w-3.5 text-slate-400" />
-              {strings.duration}
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-300">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                {strings.duration}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-cyan-300/90">
+                {isProActive
+                  ? 'Pro Active · 5s/10s/15s Unlocked'
+                  : isDayOne
+                  ? `Day 1 Bonus: ${freeQuotaRemaining}/${freeQuotaTotal} Free (5s)`
+                  : `Daily Free: ${freeQuotaRemaining}/${freeQuotaTotal} Today (5s)`}
+              </span>
+            </div>
             <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-white/10 bg-[#07090E] p-1">
-              {(['5s', '10s', '15s'] as VideoDuration[]).map((dur) => (
-                <button
-                  key={dur}
-                  type="button"
-                  onClick={() => onDurationChange(dur)}
-                  className={`min-h-[36px] rounded-lg text-xs font-semibold font-mono tabular-nums transition-colors ${
-                    duration === dur
-                      ? 'bg-cyan-400/20 text-cyan-200'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {dur}
-                </button>
-              ))}
+              {(['5s', '10s', '15s'] as VideoDuration[]).map((dur) => {
+                const isLockedPro = !isProActive && dur !== '5s';
+                const isSelected = isProActive ? duration === dur : dur === '5s';
+                return (
+                  <button
+                    key={dur}
+                    type="button"
+                    onClick={() => {
+                      if (isLockedPro) {
+                        onProDurationBlocked();
+                        return;
+                      }
+                      onDurationChange(dur);
+                    }}
+                    className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold font-mono tabular-nums transition-colors ${
+                      isSelected
+                        ? 'bg-cyan-400/20 text-cyan-200 border border-cyan-400/35'
+                        : isLockedPro
+                        ? 'text-amber-300/90 hover:bg-amber-400/10 border border-transparent'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {isLockedPro && <Lock className="h-3 w-3 shrink-0 text-amber-300" />}
+                    <span>{dur === '5s' ? '5s (Free)' : `${dur} (Pro)`}</span>
+                  </button>
+                );
+              })}
             </div>
             <p className="text-[11px] leading-snug text-cyan-300/80">
-              Prioritizes real Text-to-Video motion models (Wan 2.1, CogVideoX-5b, LTX-Video, Google Veo) and falls back to animated Pollinations scenes only if cloud APIs fail.
+              {isProActive
+                ? 'Pro Plan active: Generate unlimited 5s, 10s, and 15s AI videos via Wan 2.1, CogVideoX-5b, LTX-Video & Veo.'
+                : 'Free users can generate 5s videos (Day 1: 10 free, then 2/day). Upgrade to Pro (Rs. 300/mo) for unlimited 10s & 15s videos.'}
             </p>
           </div>
 

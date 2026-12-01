@@ -50,7 +50,7 @@ function clearPersistedLockout(): void {
 
 interface AdminVaultPromptModalProps {
   isOpen: boolean;
-  onUnlockSuccess: () => void;
+  onUnlockSuccess: (adminToken?: string) => void;
   onClose: () => void;
 }
 
@@ -128,6 +128,7 @@ export function AdminVaultPromptModal({
       let verified = false;
       let serverResponded = false;
       let retryAfter = 60;
+      let receivedToken: string | undefined;
 
       try {
         const res = await fetch('/api/admin/verify-vault-pin', {
@@ -140,9 +141,13 @@ export function AdminVaultPromptModal({
           serverResponded = true;
           const payload = (await res.json()) as {
             unlocked?: boolean;
+            adminToken?: string;
             retryAfterSeconds?: number;
           };
           verified = Boolean(res.ok && payload.unlocked);
+          if (verified && typeof payload.adminToken === 'string') {
+            receivedToken = payload.adminToken;
+          }
           if (!verified && typeof payload.retryAfterSeconds === 'number') {
             retryAfter = Math.max(1, payload.retryAfterSeconds);
           }
@@ -159,7 +164,7 @@ export function AdminVaultPromptModal({
         clearPersistedLockout();
         setPinInput('');
         setErrorMsg(null);
-        onUnlockSuccess();
+        onUnlockSuccess(receivedToken);
       } else {
         triggerLockout(retryAfter);
       }

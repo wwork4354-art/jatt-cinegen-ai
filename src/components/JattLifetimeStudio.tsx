@@ -5,6 +5,7 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Music,
   SlidersHorizontal,
   Sparkles,
@@ -58,6 +59,8 @@ interface JattLifetimeStudioProps {
   offlineImageMode: boolean;
   onOfflineImageModeChange: (offline: boolean) => void;
   cooldownSeconds?: number;
+  isProActive?: boolean;
+  onProDurationBlocked?: () => void;
   isGenerating: boolean;
   onGenerate: () => void;
 }
@@ -90,6 +93,8 @@ export function JattLifetimeStudio({
   offlineImageMode,
   onOfflineImageModeChange,
   cooldownSeconds = 0,
+  isProActive = false,
+  onProDurationBlocked,
   isGenerating,
   onGenerate,
 }: JattLifetimeStudioProps) {
@@ -358,20 +363,33 @@ export function JattLifetimeStudio({
                   Duration
                 </span>
                 <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#07090E] p-1">
-                  {(['5s', '10s', '15s'] as VideoDuration[]).map((dur) => (
-                    <button
-                      key={dur}
-                      type="button"
-                      onClick={() => onDurationChange(dur)}
-                      className={`min-h-[34px] rounded-lg text-xs font-mono font-semibold tabular-nums transition-colors ${
-                        duration === dur
-                          ? 'bg-cyan-400/20 text-cyan-200'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {dur}
-                    </button>
-                  ))}
+                  {(['5s', '10s', '15s'] as VideoDuration[]).map((dur) => {
+                    const isLockedPro = !isProActive && dur !== '5s';
+                    const isSelected = isProActive ? duration === dur : dur === '5s';
+                    return (
+                      <button
+                        key={dur}
+                        type="button"
+                        onClick={() => {
+                          if (isLockedPro) {
+                            onProDurationBlocked?.();
+                            return;
+                          }
+                          onDurationChange(dur);
+                        }}
+                        className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg px-1 text-[11px] font-mono font-semibold tabular-nums transition-colors ${
+                          isSelected
+                            ? 'bg-cyan-400/20 text-cyan-200'
+                            : isLockedPro
+                            ? 'text-amber-300/90 hover:bg-amber-400/10'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {isLockedPro && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
+                        <span>{dur === '5s' ? '5s Free' : `${dur} Pro`}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

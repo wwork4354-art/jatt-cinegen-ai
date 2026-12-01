@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Cpu, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Check, Cpu, Crown, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { maskApiKey } from '../../shared/securityShield';
 import type { EngineVaultKeys } from '../types/studio';
 
@@ -8,6 +8,7 @@ interface EngineVaultModalProps {
   keys: EngineVaultKeys;
   customBackendUrl: string;
   onSave: (nextKeys: EngineVaultKeys, nextBackendUrl: string) => void;
+  onOpenPaymentApprovals?: () => void;
   onLockAndHide?: () => void;
   onClose: () => void;
 }
@@ -37,6 +38,7 @@ export function EngineVaultModal({
   keys,
   customBackendUrl,
   onSave,
+  onOpenPaymentApprovals,
   onLockAndHide,
   onClose,
 }: EngineVaultModalProps) {
@@ -112,14 +114,26 @@ export function EngineVaultModal({
               <code className="text-cyan-300">VITE_FAL_KEY</code>) automatically, or paste keys here (<code className="text-slate-300">localStorage</code>) for real GPU motion, Whisper voice &amp; script enhancement.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close AI Engines modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenPaymentApprovals && (
+              <button
+                type="button"
+                onClick={onOpenPaymentApprovals}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-400/25 transition-colors"
+              >
+                <Crown className="h-3.5 w-3.5" />
+                <span>Payment Approvals (Rs. 300)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close AI Engines modal"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Waterfall Order Overview */}

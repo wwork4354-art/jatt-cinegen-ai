@@ -8,6 +8,11 @@ import { ShareModal } from './components/ShareModal';
 import { DeveloperFooter } from './components/DeveloperFooter';
 import { EngineVaultModal } from './components/EngineVaultModal';
 import { AdminVaultPromptModal } from './components/AdminVaultPromptModal';
+import { ProPaymentModal, type PaymentModalReason } from './components/ProPaymentModal';
+import {
+  AdminPaymentApprovalModal,
+  type AdminPanelTab,
+} from './components/AdminPaymentApprovalModal';
 import { JattLifetimeStudio } from './components/JattLifetimeStudio';
 import { FilmDirectorPanel } from './components/FilmDirectorPanel';
 import { dataUrlToBlob, deleteCreation, loadCreations, saveCreation } from './lib/creationsDb';
@@ -34,6 +39,24 @@ import {
   validateSafePromptAndScript,
 } from '../shared/securityShield';
 import { useGenerationRateLimit } from './lib/clientRateLimiter';
+import {
+  buildActivatedProState,
+  consumeServerGenerationQuota,
+  evaluateExpiryOnState,
+  fetchServerSubscriptionStatus,
+  isProCurrentlyActive,
+  loadLocalSubscription,
+  mergeServerSubscriptionState,
+  notifyServerSubscriptionExpired,
+  saveLocalSubscription,
+  type LatestPaymentSummary,
+} from './lib/subscriptionClient';
+import { getPersistentDeviceFingerprint } from './lib/deviceFingerprint';
+import {
+  DAILY_LIMIT_REACHED_MESSAGE,
+  PRO_DURATION_LOCKED_MESSAGE,
+  type UserSubscriptionState,
+} from '../shared/subscriptionTypes';
 import { getLanguageMeta, getUIStrings, type LanguageCode } from './lib/i18n';
 import { renderCanvasLipSyncVideo } from './lib/lipSyncRenderer';
 import { getVoiceLanguageById, translatePromptToEnglish } from './lib/voiceLanguages';
@@ -119,7 +142,7 @@ export default function App() {
 
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [stylePreset, setStylePreset] = useState<StylePresetId>('cinematic');
-  const [duration, setDuration] = useState<VideoDuration>('15s');
+  const [duration, setDuration] = useState<VideoDuration>('5s');
   const [cameraMotion, setCameraMotion] = useState<CameraMotionId>('dolly-push');
   const [quality, setQuality] = useState<VideoQuality>('720p');
   const [voiceoverEnabled, setVoiceoverEnabled] = useState(false);
@@ -193,6 +216,20 @@ export default function App() {
   const [isEngineVaultOpen, setIsEngineVaultOpen] = useState(false);
   const [isAdminVaultPromptOpen, setIsAdminVaultPromptOpen] = useState(false);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [isAdminApprovalOpen, setIsAdminApprovalOpen] = useState(false);
+  const [adminPanelTab, setAdminPanelTab] = useState<AdminPanelTab>('payments');
+  const [subscription, setSubscription] = useState<UserSubscriptionState>(() =>
+    loadLocalSubscription()
+  );
+  const [latestPayment, setLatestPayment] = useState<LatestPaymentSummary | null>(null);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [paymentModalReason, setPaymentModalReason] = useState<PaymentModalReason>('buy');
+  const subscriptionRef = useRef<UserSubscriptionState>(subscription);
+  useEffect(() => {
+    subscriptionRef.current = subscription;
+    saveLocalSubscription(subscription);
+  }, [subscription]);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [lipSyncAudioMode, setLipSyncAudioMode] = useState<'upload' | 'tts'>('tts');
   const [lipSyncAudioFile, setLipSyncAudioFile] = useState<File | null>(null);
@@ -424,19 +461,232 @@ export default function App() {
 
   useEffect(() => () => stopTimer(), [stopTimer]);
 
+  const runExpiryCheck = useCallback(() => {
+    const current = subscriptionRef.current;
+    const { nextState, justExpired } = evaluateExpiryOnState(current);
+    if (justExpired) {
+      const updatedWithPopup: UserSubscriptionState = {
+        ...nextState,
+        lastExpiredPopupShownForExpiry: nextState.subscriptionExpiryDate,
+      };
+      subscriptionRef.current = updatedWithPopup;
+      setSubscription(updatedWithPopup);
+      saveLocalSubscription(updatedWithPopup);
+      setDuration('5s');
+      void notifyServerSubscriptionExpired(
+        updatedWithPopup.clientId,
+        updatedWithPopup.deviceFingerprint
+      );
+      setPaymentModalReason('expired');
+      setIsPaymentModalOpen(true);
+      return true;
+    }
+    if (
+      nextState.planStatus !== current.planStatus ||
+      nextState.credits !== current.credits ||
+      nextState.quotaWindowStart !== current.quotaWindowStart
+    ) {
+      subscriptionRef.current = nextState;
+      setSubscription(nextState);
+      saveLocalSubscription(nextState);
+    }
+    return false;
+  }, []);
+
+  const syncSubscriptionFromServer = useCallback(async () => {
+    const current = subscriptionRef.current;
+    try {
+      const fp = await getPersistentDeviceFingerprint();
+      const baseWithFp: UserSubscriptionState =
+        current.deviceFingerprint === fp
+          ? current
+          : { ...current, deviceFingerprint: fp };
+
+      const remote = await fetchServerSubscriptionStatus(baseWithFp.clientId, fp);
+      if (remote.latestPayment) {
+        setLatestPayment(remote.latestPayment);
+      }
+      if (remote.subscription) {
+        const rs = remote.subscription;
+        const now = Date.now();
+        let next = mergeServerSubscriptionState(baseWithFp, rs);
+
+        if (
+          rs.planStatus === 'pro' &&
+          typeof rs.subscriptionExpiryDate === 'number' &&
+          rs.subscriptionExpiryDate > now
+        ) {
+          next = buildActivatedProState(
+            next,
+            rs.subscriptionStartDate ?? now,
+            rs.subscriptionExpiryDate
+          );
+          subscriptionRef.current = next;
+          setSubscription(next);
+          saveLocalSubscription(next);
+          return;
+        }
+
+        if (
+          rs.planStatus === 'expired' &&
+          typeof rs.subscriptionExpiryDate === 'number' &&
+          now > rs.subscriptionExpiryDate
+        ) {
+          const needsPopup =
+            current.lastExpiredPopupShownForExpiry !== rs.subscriptionExpiryDate;
+          next = {
+            ...next,
+            lastExpiredPopupShownForExpiry: needsPopup
+              ? rs.subscriptionExpiryDate
+              : current.lastExpiredPopupShownForExpiry,
+          };
+          subscriptionRef.current = next;
+          setSubscription(next);
+          saveLocalSubscription(next);
+          setDuration('5s');
+          if (needsPopup) {
+            setPaymentModalReason('expired');
+            setIsPaymentModalOpen(true);
+          }
+          return;
+        }
+
+        if (!isProCurrentlyActive(next)) {
+          setDuration('5s');
+        }
+        subscriptionRef.current = next;
+        setSubscription(next);
+        saveLocalSubscription(next);
+      }
+    } catch {
+      // Offline or static mode: rely cleanly on localStorage state
+    }
+  }, []);
+
+  useEffect(() => {
+    runExpiryCheck();
+    void syncSubscriptionFromServer();
+    const interval = window.setInterval(() => {
+      runExpiryCheck();
+    }, 30_000);
+    const onFocus = () => {
+      runExpiryCheck();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [runExpiryCheck, syncSubscriptionFromServer]);
+
+  useEffect(() => {
+    if (!isPaymentModalOpen && latestPayment?.status !== 'pending') return;
+    const poll = window.setInterval(() => {
+      void syncSubscriptionFromServer();
+    }, 10_000);
+    return () => window.clearInterval(poll);
+  }, [isPaymentModalOpen, latestPayment?.status, syncSubscriptionFromServer]);
+
+  const openProDurationModal = useCallback(() => {
+    setDuration('5s');
+    setErrorMessage(PRO_DURATION_LOCKED_MESSAGE);
+    setPaymentModalReason('pro-duration');
+    setIsPaymentModalOpen(true);
+  }, []);
+
+  const ensureAndConsumeGenerationQuota = useCallback(
+    async (
+      requestedDuration: VideoDuration,
+      kind: 'video' | 'image'
+    ): Promise<boolean> => {
+      const expiredNow = runExpiryCheck();
+      if (expiredNow) {
+        return false;
+      }
+
+      const fp = await getPersistentDeviceFingerprint();
+      const current: UserSubscriptionState =
+        subscriptionRef.current.deviceFingerprint === fp
+          ? subscriptionRef.current
+          : { ...subscriptionRef.current, deviceFingerprint: fp };
+      const proActive = isProCurrentlyActive(current);
+
+      if (!proActive && kind === 'video' && (requestedDuration === '10s' || requestedDuration === '15s')) {
+        openProDurationModal();
+        return false;
+      }
+
+      try {
+        const res = await consumeServerGenerationQuota({
+          clientId: current.clientId,
+          deviceFingerprint: fp,
+          duration: proActive ? requestedDuration : '5s',
+          kind,
+        });
+        if (res.subscription) {
+          const synced = mergeServerSubscriptionState(current, res.subscription);
+          subscriptionRef.current = synced;
+          setSubscription(synced);
+          saveLocalSubscription(synced);
+        }
+        if (!res.allowed) {
+          const reason =
+            res.reason === 'pro-duration' ? 'pro-duration' : 'daily-limit-reached';
+          setErrorMessage(
+            res.error ||
+              (reason === 'pro-duration'
+                ? PRO_DURATION_LOCKED_MESSAGE
+                : DAILY_LIMIT_REACHED_MESSAGE)
+          );
+          setPaymentModalReason(reason);
+          setIsPaymentModalOpen(true);
+          return false;
+        }
+        return true;
+      } catch {
+        // Offline fallback enforcement using device-locked local state
+        if (proActive) return true;
+        if (current.credits <= 0) {
+          setErrorMessage(DAILY_LIMIT_REACHED_MESSAGE);
+          setPaymentModalReason('daily-limit-reached');
+          setIsPaymentModalOpen(true);
+          return false;
+        }
+        const decremented: UserSubscriptionState = {
+          ...current,
+          credits: Math.max(0, current.credits - 1),
+        };
+        subscriptionRef.current = decremented;
+        setSubscription(decremented);
+        saveLocalSubscription(decremented);
+        return true;
+      }
+    },
+    [runExpiryCheck, openProDurationModal]
+  );
+
   const triggerAdminVault = useCallback(() => {
-    if (isAdminUnlocked) {
-      setIsEngineVaultOpen(true);
+    if (isAdminUnlocked && adminToken) {
+      setAdminPanelTab('api-keys');
+      setIsAdminApprovalOpen(true);
     } else {
       setIsAdminVaultPromptOpen(true);
     }
-  }, [isAdminUnlocked]);
+  }, [isAdminUnlocked, adminToken]);
 
   const lockAndHideAdminVault = useCallback(() => {
+    if (adminToken) {
+      void fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
     setIsEngineVaultOpen(false);
     setIsAdminVaultPromptOpen(false);
+    setIsAdminApprovalOpen(false);
     setIsAdminUnlocked(false);
-  }, []);
+    setAdminToken(null);
+  }, [adminToken]);
 
   useEffect(() => {
     const handleGlobalShortcut = (e: KeyboardEvent) => {
@@ -1020,7 +1270,7 @@ export default function App() {
             mode: targetMode,
             aspectRatio,
             style: stylePreset,
-            duration,
+            duration: isProCurrentlyActive(subscriptionRef.current) ? duration : '5s',
             seed: characterFaceLock.enabled ? lockedSeed : undefined,
             imageDataUrl: targetMode === 'image-to-video' ? imagePayload : undefined,
             geminiKey: activeGeminiKey || undefined,
@@ -1031,6 +1281,8 @@ export default function App() {
             falKey: activeFalKey || undefined,
             replicateToken: activeReplicateToken || undefined,
             digenKey: activeDigenKey || undefined,
+            clientId: subscriptionRef.current.clientId,
+            deviceFingerprint: subscriptionRef.current.deviceFingerprint,
           }),
         });
 
@@ -1298,6 +1550,12 @@ export default function App() {
       return;
     }
 
+    const allowed = await ensureAndConsumeGenerationQuota(
+      duration,
+      lifetimeSubTab === 'generate-image' ? 'image' : 'video'
+    );
+    if (!allowed) return;
+
     const trimmedPrompt = safety.sanitized.trim();
     setErrorMessage(null);
     if (voiceReadbackEnabled) {
@@ -1448,6 +1706,9 @@ export default function App() {
       return;
     }
 
+    const allowed = await ensureAndConsumeGenerationQuota(duration, 'video');
+    if (!allowed) return;
+
     setErrorMessage(null);
     if (voiceReadbackEnabled) {
       const firstSpeakerChar = filmCharacters.find((c) => c.id === shotsToRender[0]?.characterId);
@@ -1569,13 +1830,21 @@ export default function App() {
       }
     }
 
+    const trimmedPrompt = validateSafePromptAndScript(rawPrompt, 'Prompt').sanitized.trim();
+    if (activeTab === 'lip-sync' && !uploadedImageUrl) return;
+    if (activeTab !== 'lip-sync' && !trimmedPrompt) return;
+
     const rate = tryAcquire('generation');
     if (!rate.allowed) {
       setErrorMessage(rate.reason || 'Rate limit active.');
       return;
     }
 
-    const trimmedPrompt = validateSafePromptAndScript(rawPrompt, 'Prompt').sanitized.trim();
+    const allowed = await ensureAndConsumeGenerationQuota(
+      duration,
+      activeTab === 'text-to-image' ? 'image' : 'video'
+    );
+    if (!allowed) return;
 
     if (activeTab === 'lip-sync') {
       if (voiceReadbackEnabled) {
@@ -1584,8 +1853,6 @@ export default function App() {
       await runLipSyncVideo(trimmedPrompt);
       return;
     }
-
-    if (!trimmedPrompt) return;
 
     setErrorMessage(null);
     if (voiceReadbackEnabled) {
@@ -1693,11 +1960,13 @@ export default function App() {
           mode: activeTab,
           prompt: trimmedPrompt,
           style: stylePreset,
-          duration,
+          duration: isProCurrentlyActive(subscriptionRef.current) ? duration : '5s',
           aspectRatio,
           cameraMotion,
           quality,
           imageDataUrl: activeTab === 'image-to-video' ? imagePayload : undefined,
+          clientId: subscriptionRef.current.clientId,
+          deviceFingerprint: subscriptionRef.current.deviceFingerprint,
         }),
       });
 
@@ -1841,7 +2110,9 @@ export default function App() {
     setPrompt(item.prompt ?? '');
     setAspectRatio(item.aspectRatio ?? '16:9');
     setStylePreset(item.style ?? 'cinematic');
-    if (item.duration) setDuration(item.duration);
+    if (item.duration) {
+      setDuration(isProCurrentlyActive(subscriptionRef.current) ? item.duration : '5s');
+    }
     if (item.cameraMotion) setCameraMotion(item.cameraMotion);
     if (item.quality) setQuality(item.quality);
     const validTab: StudioTab =
@@ -1909,6 +2180,22 @@ export default function App() {
         creationsCount={creations.length}
         onResetWorkspace={handleResetWorkspace}
         onTriggerAdminVault={triggerAdminVault}
+        onOpenProModal={() => {
+          setPaymentModalReason(
+            subscription.planStatus === 'expired' ? 'expired' : 'buy'
+          );
+          setIsPaymentModalOpen(true);
+        }}
+        onOpenAdminApprovals={() => {
+          if (isAdminUnlocked && adminToken) {
+            setAdminPanelTab('payments');
+            setIsAdminApprovalOpen(true);
+          } else {
+            triggerAdminVault();
+          }
+        }}
+        isAdminUnlocked={isAdminUnlocked}
+        subscription={subscription}
         strings={strings}
         developerAvatarUrl={developerProfile.avatarDataUrl}
       />
@@ -1971,6 +2258,8 @@ export default function App() {
                     offlineImageMode={lifetimeOfflineImageMode}
                     onOfflineImageModeChange={setLifetimeOfflineImageMode}
                     cooldownSeconds={cooldownSeconds}
+                    isProActive={isProCurrentlyActive(subscription)}
+                    onProDurationBlocked={openProDurationModal}
                     isGenerating={progress.active}
                     onGenerate={() => runLifetimeFreeGeneration()}
                   />
@@ -2104,6 +2393,11 @@ export default function App() {
                     voiceReadbackEnabled={voiceReadbackEnabled}
                     onVoiceReadbackChange={setVoiceReadbackEnabled}
                     cooldownSeconds={cooldownSeconds}
+                    isProActive={isProCurrentlyActive(subscription)}
+                    freeQuotaRemaining={subscription.credits}
+                    freeQuotaTotal={subscription.dailyFreeTotal}
+                    isDayOne={subscription.isDayOne}
+                    onProDurationBlocked={openProDurationModal}
                     onSecurityAlert={(msg) => setErrorMessage(redactSecrets(msg))}
                     isGenerating={progress.active}
                     onGenerate={handleGenerate}
@@ -2211,10 +2505,14 @@ export default function App() {
 
       <AdminVaultPromptModal
         isOpen={isAdminVaultPromptOpen}
-        onUnlockSuccess={() => {
+        onUnlockSuccess={(issuedToken) => {
           setIsAdminVaultPromptOpen(false);
           setIsAdminUnlocked(true);
-          setIsEngineVaultOpen(true);
+          if (issuedToken) {
+            setAdminToken(issuedToken);
+          }
+          setAdminPanelTab('api-keys');
+          setIsAdminApprovalOpen(true);
         }}
         onClose={() => setIsAdminVaultPromptOpen(false)}
       />
@@ -2239,8 +2537,67 @@ export default function App() {
           setHfToken(nextKeys.hfToken);
           setCustomBackendUrl(nextBackendUrl);
         }}
+        onOpenPaymentApprovals={() => {
+          setIsEngineVaultOpen(false);
+          setAdminPanelTab('payments');
+          setIsAdminApprovalOpen(true);
+        }}
         onLockAndHide={lockAndHideAdminVault}
         onClose={lockAndHideAdminVault}
+      />
+
+      <AdminPaymentApprovalModal
+        isOpen={isAdminApprovalOpen && isAdminUnlocked}
+        initialTab={adminPanelTab}
+        adminToken={adminToken}
+        engineKeys={{
+          ...engineVaultKeys,
+          hfToken: engineVaultKeys.hfToken || hfToken,
+          digenKey: engineVaultKeys.digenKey || envDigen,
+          agnesKey: engineVaultKeys.agnesKey || envAgnes,
+          falKey: engineVaultKeys.falKey || envFal,
+          replicateToken: engineVaultKeys.replicateToken || envReplicate,
+          togetherKey: engineVaultKeys.togetherKey || envTogether,
+          groqKey: engineVaultKeys.groqKey || envGroq,
+          openRouterKey: engineVaultKeys.openRouterKey || envOpenRouter,
+        }}
+        customBackendUrl={customBackendUrl}
+        onSaveGlobalKeys={(nextKeys, nextBackendUrl) => {
+          setEngineVaultKeys(nextKeys);
+          setHfToken(nextKeys.hfToken);
+          setCustomBackendUrl(nextBackendUrl);
+        }}
+        onLockAndHide={lockAndHideAdminVault}
+        onClose={() => setIsAdminApprovalOpen(false)}
+        onLocalClientActivated={() => {
+          void syncSubscriptionFromServer();
+        }}
+      />
+
+      <ProPaymentModal
+        isOpen={isPaymentModalOpen}
+        reason={paymentModalReason}
+        subscription={subscription}
+        latestPayment={latestPayment}
+        onClose={() => setIsPaymentModalOpen(false)}
+        onPaymentSubmitted={(payment) => {
+          setLatestPayment(payment);
+          setSubscription((prev) => ({
+            ...prev,
+            pendingRequestId: payment.id,
+          }));
+        }}
+        onProActivated={(startDate, expiryDate) => {
+          const activated = buildActivatedProState(
+            subscriptionRef.current,
+            startDate,
+            expiryDate
+          );
+          subscriptionRef.current = activated;
+          setSubscription(activated);
+          saveLocalSubscription(activated);
+        }}
+        onRefreshStatus={syncSubscriptionFromServer}
       />
 
       <DeveloperFooter

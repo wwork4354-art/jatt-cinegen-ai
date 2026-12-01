@@ -1,0 +1,994 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  isSafeMediaDataUrl,
+  sanitizeUserText,
+} from '../shared/securityShield.ts';
+import {
+  DAILY_FREE_CREDITS,
+  DAILY_LIMIT_REACHED_MESSAGE,
+  DAY_1_FREE_CREDITS,
+  ONE_DAY_MS,
+  PRO_DURATION_DAYS,
+  PRO_DURATION_LOCKED_MESSAGE,
+  PRO_PRICE_PKR,
+  PRO_UNLIMITED_CREDITS,
+  THIRTY_DAYS_MS,
+  isValidSenderPhone,
+  isValidTid,
+  normalizePakMobile,
+  normalizeTidInput,
+  normalizeVoucherCode,
+  sanitizeDeviceFingerprint,
+  type ActivationVoucherRecord,
+  type PaymentMethod,
+  type PaymentRequestRecord,
+  type SubscriptionPlanStatus,
+} from '../shared/subscriptionTypes.ts';
+
+export interface ServerClientSubscription {
+  clientId: string;
+  deviceFingerprint: string;
+  planStatus: SubscriptionPlanStatus;
+  credits: number;
+  dailyFreeTotal: number;
+  isDayOne: boolean;
+  firstSeenAt: number;
+  quotaWindowStart: number;
+  nextResetAt: number;
+  subscriptionStartDate: number | null;
+  subscriptionExpiryDate: number | null;
+  updatedAt: number;
+}
+
+export interface StoredEngineKeys {
+  geminiKey: string;
+  hfToken: string;
+  siliconFlowKey: string;
+  pollinationsKey: string;
+  digenKey: string;
+  agnesKey: string;
+  falKey: string;
+  replicateToken: string;
+  togetherKey: string;
+  groqKey: string;
+  openRouterKey: string;
+}
+
+const EMPTY_ENGINE_KEYS: StoredEngineKeys = {
+  geminiKey: '',
+  hfToken: '',
+  siliconFlowKey: '',
+  pollinationsKey: '',
+  digenKey: '',
+  agnesKey: '',
+  falKey: '',
+  replicateToken: '',
+  togetherKey: '',
+  groqKey: '',
+  openRouterKey: '',
+};
+
+interface PersistedStoreData {
+  payments: PaymentRequestRecord[];
+  vouchers: ActivationVoucherRecord[];
+  subscriptions: Record<string, ServerClientSubscription>;
+  clientToDeviceMap?: Record<string, string>;
+  adminEngineKeys?: StoredEngineKeys;
+  customBackendUrl?: string;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_FILE = path.join(DATA_DIR, 'subscriptions.json');
+
+let storeCache: PersistedStoreData | null = null;
+
+function ensureStoreLoaded(): PersistedStoreData {
+  if (storeCache) return storeCache;
+  try {
+    if (fs.existsSync(DATA_FILE)) {
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedStoreData>;
+      storeCache = {
+        payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+        vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
+        subscriptions:
+          parsed.subscriptions && typeof parsed.subscriptions === 'object'
+            ? parsed.subscriptions
+            : {},
+        clientToDeviceMap:
+          parsed.clientToDeviceMap && typeof parsed.clientToDeviceMap === 'object'
+            ? parsed.clientToDeviceMap
+            : {},
+        adminEngineKeys: {
+          ...EMPTY_ENGINE_KEYS,
+          ...(parsed.adminEngineKeys && typeof parsed.adminEngineKeys === 'object'
+            ? parsed.adminEngineKeys
+            : {}),
+        },
+        customBackendUrl:
+          typeof parsed.customBackendUrl === 'string' ? parsed.customBackendUrl : '',
+      };
+      return storeCache;
+    }
+  } catch {
+    // Fall back to empty store on parse error
+  }
+  storeCache = {
+    payments: [],
+    vouchers: [],
+    subscriptions: {},
+    clientToDeviceMap: {},
+    adminEngineKeys: { ...EMPTY_ENGINE_KEYS },
+    customBackendUrl: '',
+  };
+  return storeCache;
+}
+
+function persistStore(): void {
+  const data = ensureStoreLoaded();
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpFile, DATA_FILE);
+  } catch {
+    // Keep in-memory store active if filesystem is read-only
+  }
+}
+
+/**
+ * Optional Supabase REST synchronization (active automatically when SUPABASE_URL
+ * and SUPABASE_SERVICE_ROLE_KEY are configured on the server).
+ */
+async function syncRecordToSupabase(
+  table: 'jatt_subscriptions' | 'jatt_payments' | 'jatt_vouchers',
+  payload: Record<string, unknown>,
+  conflictColumn: string
+): Promise<void> {
+  const supabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceKey) return;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    await fetch(`${supabaseUrl}/rest/v1/${table}?on_conflict=${encodeURIComponent(conflictColumn)}`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(payload),
+    });
+    clearTimeout(timer);
+  } catch {
+    // Non-blocking optional sync; local server persistence remains authoritative
+  }
+}
+
+// ---- Admin Session Tokens (in-memory, 2-hour TTL) ----
+const ADMIN_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const activeAdminSessions = new Map<string, number>();
+
+export function issueAdminSessionToken(): string {
+  const now = Date.now();
+  for (const [tok, exp] of activeAdminSessions.entries()) {
+    if (exp <= now) activeAdminSessions.delete(tok);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  activeAdminSessions.set(token, now + ADMIN_SESSION_TTL_MS);
+  return token;
+}
+
+export function verifyAdminSessionToken(authHeader: string | undefined): boolean {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const candidate = authHeader.slice(7).trim();
+  if (!candidate || candidate.length < 32) return false;
+
+  const now = Date.now();
+  for (const [storedToken, expiresAt] of activeAdminSessions.entries()) {
+    if (expiresAt <= now) {
+      activeAdminSessions.delete(storedToken);
+      continue;
+    }
+    const a = Buffer.from(candidate);
+    const b = Buffer.from(storedToken);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function revokeAdminSessionToken(authHeader: string | undefined): void {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return;
+  const candidate = authHeader.slice(7).trim();
+  if (candidate) {
+    activeAdminSessions.delete(candidate);
+  }
+}
+
+function sanitizeClientId(raw: string): string {
+  const clean = (raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  return clean;
+}
+
+function resolveCanonicalKey(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): { canonicalKey: string; clientId: string; deviceFingerprint: string } {
+  const store = ensureStoreLoaded();
+  if (!store.clientToDeviceMap) {
+    store.clientToDeviceMap = {};
+  }
+
+  const clientId = sanitizeClientId(clientIdRaw) || 'anonymous';
+  const cleanDevice = sanitizeDeviceFingerprint(deviceFingerprintRaw || '');
+
+  if (cleanDevice) {
+    if (clientId && clientId !== 'anonymous') {
+      store.clientToDeviceMap[clientId] = cleanDevice;
+    }
+    // Migrate an existing legacy client-only record to the canonical device key if not yet migrated
+    if (!store.subscriptions[cleanDevice] && clientId !== 'anonymous' && store.subscriptions[clientId]) {
+      const legacy = store.subscriptions[clientId];
+      store.subscriptions[cleanDevice] = {
+        ...legacy,
+        deviceFingerprint: cleanDevice,
+      };
+      delete store.subscriptions[clientId];
+      persistStore();
+    }
+    return {
+      canonicalKey: cleanDevice,
+      clientId,
+      deviceFingerprint: cleanDevice,
+    };
+  }
+
+  const mappedDevice =
+    clientId !== 'anonymous' ? store.clientToDeviceMap[clientId] || '' : '';
+  const canonicalKey = mappedDevice || clientId;
+  return {
+    canonicalKey,
+    clientId,
+    deviceFingerprint: mappedDevice || clientId,
+  };
+}
+
+function createInitialDeviceSubscription(
+  clientId: string,
+  deviceFingerprint: string,
+  now = Date.now()
+): ServerClientSubscription {
+  return {
+    clientId,
+    deviceFingerprint,
+    planStatus: 'trial',
+    credits: DAY_1_FREE_CREDITS,
+    dailyFreeTotal: DAY_1_FREE_CREDITS,
+    isDayOne: true,
+    firstSeenAt: now,
+    quotaWindowStart: now,
+    nextResetAt: now + ONE_DAY_MS,
+    subscriptionStartDate: null,
+    subscriptionExpiryDate: null,
+    updatedAt: now,
+  };
+}
+
+function evaluateSubscriptionWindow(
+  sub: ServerClientSubscription,
+  now = Date.now()
+): { updated: ServerClientSubscription; changed: boolean } {
+  let changed = false;
+  let next: ServerClientSubscription = { ...sub };
+
+  // Normalize missing fields from legacy records
+  if (typeof next.firstSeenAt !== 'number' || !Number.isFinite(next.firstSeenAt)) {
+    next.firstSeenAt = next.updatedAt || now;
+    changed = true;
+  }
+  if (typeof next.quotaWindowStart !== 'number' || !Number.isFinite(next.quotaWindowStart)) {
+    next.quotaWindowStart = next.firstSeenAt;
+    changed = true;
+  }
+  if (typeof next.nextResetAt !== 'number' || !Number.isFinite(next.nextResetAt)) {
+    next.nextResetAt = next.quotaWindowStart + ONE_DAY_MS;
+    changed = true;
+  }
+  if (typeof next.isDayOne !== 'boolean') {
+    next.isDayOne = now - next.firstSeenAt < ONE_DAY_MS;
+    changed = true;
+  }
+  if (typeof next.dailyFreeTotal !== 'number' || !Number.isFinite(next.dailyFreeTotal)) {
+    next.dailyFreeTotal = next.isDayOne ? DAY_1_FREE_CREDITS : DAILY_FREE_CREDITS;
+    changed = true;
+  }
+
+  // 1. Exact 30-day automatic Pro expiry -> falls back cleanly to Free Daily Limit (2/day, 5s only)
+  if (
+    next.planStatus === 'pro' &&
+    typeof next.subscriptionExpiryDate === 'number' &&
+    now > next.subscriptionExpiryDate
+  ) {
+    next = {
+      ...next,
+      planStatus: 'expired',
+      isDayOne: false,
+      dailyFreeTotal: DAILY_FREE_CREDITS,
+      credits: DAILY_FREE_CREDITS,
+      quotaWindowStart: now,
+      nextResetAt: now + ONE_DAY_MS,
+      updatedAt: now,
+    };
+    return { updated: next, changed: true };
+  }
+
+  // Active Pro stays unlimited
+  if (
+    next.planStatus === 'pro' &&
+    typeof next.subscriptionExpiryDate === 'number' &&
+    now <= next.subscriptionExpiryDate
+  ) {
+    return { updated: next, changed };
+  }
+
+  // 2. Free / Expired daily 24-hour reset (strictly NO rollover of unused credits)
+  if (now >= next.quotaWindowStart + ONE_DAY_MS) {
+    const elapsedWindows = Math.floor((now - next.quotaWindowStart) / ONE_DAY_MS);
+    const alignedWindowStart = next.quotaWindowStart + elapsedWindows * ONE_DAY_MS;
+    next = {
+      ...next,
+      isDayOne: false,
+      dailyFreeTotal: DAILY_FREE_CREDITS,
+      credits: DAILY_FREE_CREDITS,
+      quotaWindowStart: alignedWindowStart,
+      nextResetAt: alignedWindowStart + ONE_DAY_MS,
+      updatedAt: now,
+    };
+    changed = true;
+  }
+
+  return { updated: next, changed };
+}
+
+function syncSubscriptionToSupabaseAsync(sub: ServerClientSubscription): void {
+  void syncRecordToSupabase(
+    'jatt_subscriptions',
+    {
+      client_id: sub.deviceFingerprint || sub.clientId,
+      plan_status: sub.planStatus,
+      credits: sub.credits,
+      subscription_start_date: sub.subscriptionStartDate,
+      subscription_expiry_date: sub.subscriptionExpiryDate,
+      updated_at: sub.updatedAt,
+    },
+    'client_id'
+  );
+}
+
+export function getOrEvaluateClientSubscription(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): ServerClientSubscription {
+  const { canonicalKey, clientId, deviceFingerprint } = resolveCanonicalKey(
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
+  const store = ensureStoreLoaded();
+  const now = Date.now();
+  const existing = store.subscriptions[canonicalKey];
+
+  if (!existing) {
+    const created = createInitialDeviceSubscription(clientId, deviceFingerprint, now);
+    store.subscriptions[canonicalKey] = created;
+    persistStore();
+    syncSubscriptionToSupabaseAsync(created);
+    return created;
+  }
+
+  const { updated, changed } = evaluateSubscriptionWindow(
+    {
+      ...existing,
+      clientId: clientId !== 'anonymous' ? clientId : existing.clientId,
+      deviceFingerprint: existing.deviceFingerprint || deviceFingerprint,
+    },
+    now
+  );
+
+  if (changed) {
+    store.subscriptions[canonicalKey] = updated;
+    persistStore();
+    syncSubscriptionToSupabaseAsync(updated);
+  }
+
+  return updated;
+}
+
+export function isDeviceOrClientProActive(
+  clientIdRaw?: string,
+  deviceFingerprintRaw?: string
+): boolean {
+  if (!clientIdRaw && !deviceFingerprintRaw) return false;
+  const sub = getOrEvaluateClientSubscription(clientIdRaw || '', deviceFingerprintRaw);
+  return (
+    sub.planStatus === 'pro' &&
+    typeof sub.subscriptionExpiryDate === 'number' &&
+    Date.now() <= sub.subscriptionExpiryDate
+  );
+}
+
+export function consumeGenerationQuota(input: {
+  clientId: string;
+  deviceFingerprint?: string;
+  duration?: '5s' | '10s' | '15s';
+  kind?: 'video' | 'image';
+}): {
+  allowed: boolean;
+  reason?: 'pro-duration' | 'daily-limit-reached';
+  message?: string;
+  subscription: ServerClientSubscription;
+} {
+  const { canonicalKey, clientId, deviceFingerprint } = resolveCanonicalKey(
+    input.clientId,
+    input.deviceFingerprint
+  );
+  const store = ensureStoreLoaded();
+  const now = Date.now();
+  const current = getOrEvaluateClientSubscription(clientId, deviceFingerprint);
+
+  // Active Pro: unlimited 5s, 10s, and 15s for exact 30 days
+  if (
+    current.planStatus === 'pro' &&
+    typeof current.subscriptionExpiryDate === 'number' &&
+    now <= current.subscriptionExpiryDate
+  ) {
+    return { allowed: true, subscription: current };
+  }
+
+  // Free user duration restriction: ONLY 5s allowed for videos
+  const reqKind = input.kind === 'image' ? 'image' : 'video';
+  if (reqKind === 'video' && (input.duration === '10s' || input.duration === '15s')) {
+    return {
+      allowed: false,
+      reason: 'pro-duration',
+      message: PRO_DURATION_LOCKED_MESSAGE,
+      subscription: current,
+    };
+  }
+
+  // Daily quota check (Day 1 = 10, Day 2+ = 2 per 24h)
+  if (current.credits <= 0) {
+    return {
+      allowed: false,
+      reason: 'daily-limit-reached',
+      message: DAILY_LIMIT_REACHED_MESSAGE,
+      subscription: current,
+    };
+  }
+
+  const nextSub: ServerClientSubscription = {
+    ...current,
+    credits: Math.max(0, current.credits - 1),
+    updatedAt: now,
+  };
+  store.subscriptions[canonicalKey] = nextSub;
+  persistStore();
+  syncSubscriptionToSupabaseAsync(nextSub);
+
+  return { allowed: true, subscription: nextSub };
+}
+
+export function activateProForClient(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): ServerClientSubscription {
+  const { canonicalKey, clientId, deviceFingerprint } = resolveCanonicalKey(
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
+  const store = ensureStoreLoaded();
+  const existing = store.subscriptions[canonicalKey];
+  const now = Date.now();
+  const expiry = now + THIRTY_DAYS_MS;
+
+  const updated: ServerClientSubscription = {
+    clientId: clientId !== 'anonymous' ? clientId : existing?.clientId || 'pro_user',
+    deviceFingerprint: existing?.deviceFingerprint || deviceFingerprint,
+    planStatus: 'pro',
+    credits: PRO_UNLIMITED_CREDITS,
+    dailyFreeTotal: existing?.dailyFreeTotal ?? DAILY_FREE_CREDITS,
+    isDayOne: existing?.isDayOne ?? false,
+    firstSeenAt: existing?.firstSeenAt ?? now,
+    quotaWindowStart: existing?.quotaWindowStart ?? now,
+    nextResetAt: existing?.nextResetAt ?? now + ONE_DAY_MS,
+    subscriptionStartDate: now,
+    subscriptionExpiryDate: expiry,
+    updatedAt: now,
+  };
+  store.subscriptions[canonicalKey] = updated;
+  persistStore();
+  syncSubscriptionToSupabaseAsync(updated);
+
+  return updated;
+}
+
+export function expireClientSubscriptionOnServer(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): ServerClientSubscription {
+  return getOrEvaluateClientSubscription(clientIdRaw, deviceFingerprintRaw);
+}
+
+export function submitPaymentRequest(input: {
+  clientId: string;
+  deviceFingerprint?: string;
+  payerName: string;
+  paymentMethod: PaymentMethod;
+  senderPhone: string;
+  tid: string;
+  screenshotDataUrl?: string | null;
+}): { ok: boolean; record?: PaymentRequestRecord; error?: string } {
+  const { clientId, deviceFingerprint } = resolveCanonicalKey(
+    input.clientId,
+    input.deviceFingerprint
+  );
+  if (!clientId) {
+    return { ok: false, error: 'Missing device session identifier.' };
+  }
+
+  const payerName = sanitizeUserText(input.payerName || '').trim().slice(0, 120);
+  if (payerName.length < 2) {
+    return { ok: false, error: 'Please enter your Name or Email.' };
+  }
+
+  const paymentMethod: PaymentMethod =
+    input.paymentMethod === 'easypaisa' ? 'easypaisa' : 'jazzcash';
+
+  const senderPhone = normalizePakMobile(input.senderPhone || '');
+  if (!isValidSenderPhone(senderPhone)) {
+    return {
+      ok: false,
+      error: 'Please enter a valid Sender Mobile Number (e.g., 03001234567).',
+    };
+  }
+
+  const tid = normalizeTidInput(input.tid || '');
+  if (!isValidTid(tid)) {
+    return {
+      ok: false,
+      error: 'Transaction ID (TID) must be exactly 11 digits.',
+    };
+  }
+
+  let safeScreenshot: string | null = null;
+  if (input.screenshotDataUrl) {
+    if (!isSafeMediaDataUrl(input.screenshotDataUrl, 'image')) {
+      return {
+        ok: false,
+        error: 'Unsupported screenshot format. Please upload PNG, JPG, or WebP.',
+      };
+    }
+    if (input.screenshotDataUrl.length > 2_200_000) {
+      return {
+        ok: false,
+        error: 'Screenshot image is too large. Please upload a compressed image under 1.5 MB.',
+      };
+    }
+    safeScreenshot = input.screenshotDataUrl;
+  }
+
+  const store = ensureStoreLoaded();
+
+  // Block duplicate TID reuse (if already approved or currently pending)
+  const duplicateTid = store.payments.find(
+    (p) => p.tid === tid && (p.status === 'pending' || p.status === 'approved')
+  );
+  if (duplicateTid) {
+    return {
+      ok: false,
+      error:
+        duplicateTid.status === 'approved'
+          ? 'This 11-digit Transaction ID (TID) has already been used and approved.'
+          : 'A verification request with this Transaction ID (TID) is already pending review.',
+    };
+  }
+
+  const record: PaymentRequestRecord = {
+    id: `pay_${crypto.randomUUID().slice(0, 12)}`,
+    clientId,
+    deviceFingerprint,
+    payerName,
+    paymentMethod,
+    senderPhone,
+    tid,
+    amountPkr: PRO_PRICE_PKR,
+    screenshotDataUrl: safeScreenshot,
+    status: 'pending',
+    createdAt: Date.now(),
+    reviewedAt: null,
+    issuedVoucherCode: null,
+  };
+
+  store.payments.unshift(record);
+  if (store.payments.length > 500) {
+    store.payments = store.payments.slice(0, 500);
+  }
+  persistStore();
+
+  void syncRecordToSupabase(
+    'jatt_payments',
+    {
+      id: record.id,
+      client_id: record.deviceFingerprint || record.clientId,
+      payer_name: record.payerName,
+      payment_method: record.paymentMethod,
+      sender_phone: record.senderPhone,
+      tid: record.tid,
+      amount_pkr: record.amountPkr,
+      status: record.status,
+      created_at: record.createdAt,
+    },
+    'id'
+  );
+
+  return { ok: true, record };
+}
+
+export function getLatestPaymentForClient(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): PaymentRequestRecord | null {
+  const clientId = sanitizeClientId(clientIdRaw);
+  const cleanDevice = sanitizeDeviceFingerprint(deviceFingerprintRaw || '');
+  if (!clientId && !cleanDevice) return null;
+  const store = ensureStoreLoaded();
+  return (
+    store.payments.find(
+      (p) =>
+        (cleanDevice && p.deviceFingerprint === cleanDevice) ||
+        (clientId && p.clientId === clientId)
+    ) ?? null
+  );
+}
+
+export function listAllPaymentsAndVouchers(): {
+  payments: PaymentRequestRecord[];
+  vouchers: ActivationVoucherRecord[];
+} {
+  const store = ensureStoreLoaded();
+  return {
+    payments: store.payments,
+    vouchers: store.vouchers,
+  };
+}
+
+function generateRandomVoucherString(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const part = (len: number) => {
+    const bytes = crypto.randomBytes(len);
+    let out = '';
+    for (let i = 0; i < len; i++) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  };
+  return `JATT-${part(4)}-${part(4)}-${part(4)}`;
+}
+
+export function createAdminVoucher(note?: string): ActivationVoucherRecord {
+  const store = ensureStoreLoaded();
+  let code = generateRandomVoucherString();
+  while (store.vouchers.some((v) => v.code === code)) {
+    code = generateRandomVoucherString();
+  }
+
+  const voucher: ActivationVoucherRecord = {
+    code,
+    durationDays: PRO_DURATION_DAYS,
+    amountPkr: PRO_PRICE_PKR,
+    createdAt: Date.now(),
+    redeemedAt: null,
+    redeemedByClientId: null,
+    redeemedByDeviceFingerprint: null,
+    status: 'active',
+    note: note ? sanitizeUserText(note).trim().slice(0, 100) : undefined,
+  };
+
+  store.vouchers.unshift(voucher);
+  if (store.vouchers.length > 500) {
+    store.vouchers = store.vouchers.slice(0, 500);
+  }
+  persistStore();
+
+  void syncRecordToSupabase(
+    'jatt_vouchers',
+    {
+      code: voucher.code,
+      duration_days: voucher.durationDays,
+      amount_pkr: voucher.amountPkr,
+      status: voucher.status,
+      created_at: voucher.createdAt,
+      note: voucher.note ?? null,
+    },
+    'code'
+  );
+
+  return voucher;
+}
+
+export function approvePaymentRequest(
+  paymentId: string
+): {
+  ok: boolean;
+  payment?: PaymentRequestRecord;
+  subscription?: ServerClientSubscription;
+  voucherCode?: string;
+  error?: string;
+} {
+  const store = ensureStoreLoaded();
+  const idx = store.payments.findIndex((p) => p.id === paymentId);
+  if (idx === -1) {
+    return { ok: false, error: 'Payment request not found.' };
+  }
+
+  const existing = store.payments[idx];
+  if (existing.status === 'approved') {
+    const sub = getOrEvaluateClientSubscription(existing.clientId, existing.deviceFingerprint);
+    return {
+      ok: true,
+      payment: existing,
+      subscription: sub,
+      voucherCode: existing.issuedVoucherCode ?? undefined,
+    };
+  }
+
+  const subscription = activateProForClient(existing.clientId, existing.deviceFingerprint);
+  const voucher = createAdminVoucher(`Approved TID ${existing.tid}`);
+  voucher.status = 'redeemed';
+  voucher.redeemedAt = Date.now();
+  voucher.redeemedByClientId = existing.clientId;
+  voucher.redeemedByDeviceFingerprint = existing.deviceFingerprint || null;
+
+  const updated: PaymentRequestRecord = {
+    ...existing,
+    status: 'approved',
+    reviewedAt: Date.now(),
+    issuedVoucherCode: voucher.code,
+  };
+  store.payments[idx] = updated;
+  persistStore();
+
+  void syncRecordToSupabase(
+    'jatt_payments',
+    {
+      id: updated.id,
+      status: updated.status,
+      reviewed_at: updated.reviewedAt,
+      issued_voucher_code: updated.issuedVoucherCode,
+    },
+    'id'
+  );
+
+  return {
+    ok: true,
+    payment: updated,
+    subscription,
+    voucherCode: voucher.code,
+  };
+}
+
+export function rejectPaymentRequest(
+  paymentId: string,
+  adminNote?: string
+): { ok: boolean; payment?: PaymentRequestRecord; error?: string } {
+  const store = ensureStoreLoaded();
+  const idx = store.payments.findIndex((p) => p.id === paymentId);
+  if (idx === -1) {
+    return { ok: false, error: 'Payment request not found.' };
+  }
+
+  const updated: PaymentRequestRecord = {
+    ...store.payments[idx],
+    status: 'rejected',
+    adminNote: adminNote ? sanitizeUserText(adminNote).trim().slice(0, 160) : 'TID could not be verified.',
+    reviewedAt: Date.now(),
+  };
+  store.payments[idx] = updated;
+  persistStore();
+
+  void syncRecordToSupabase(
+    'jatt_payments',
+    {
+      id: updated.id,
+      status: updated.status,
+      admin_note: updated.adminNote,
+      reviewed_at: updated.reviewedAt,
+    },
+    'id'
+  );
+
+  return { ok: true, payment: updated };
+}
+
+export function redeemVoucherCode(
+  codeRaw: string,
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): {
+  ok: boolean;
+  subscription?: ServerClientSubscription;
+  error?: string;
+} {
+  const code = normalizeVoucherCode(codeRaw);
+  const { clientId, deviceFingerprint } = resolveCanonicalKey(
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
+  if (!code || code.length < 8) {
+    return { ok: false, error: 'Please enter a valid activation voucher code.' };
+  }
+  if (!clientId) {
+    return { ok: false, error: 'Missing device session identifier.' };
+  }
+
+  const store = ensureStoreLoaded();
+  const voucher = store.vouchers.find((v) => v.code === code);
+  if (!voucher) {
+    return { ok: false, error: 'Invalid activation voucher code.' };
+  }
+  if (voucher.status === 'redeemed') {
+    return { ok: false, error: 'This activation voucher code has already been redeemed.' };
+  }
+
+  voucher.status = 'redeemed';
+  voucher.redeemedAt = Date.now();
+  voucher.redeemedByClientId = clientId;
+  voucher.redeemedByDeviceFingerprint = deviceFingerprint;
+  const subscription = activateProForClient(clientId, deviceFingerprint);
+  persistStore();
+
+  void syncRecordToSupabase(
+    'jatt_vouchers',
+    {
+      code: voucher.code,
+      status: voucher.status,
+      redeemed_at: voucher.redeemedAt,
+      redeemed_by_client_id: voucher.redeemedByClientId,
+    },
+    'code'
+  );
+
+  return { ok: true, subscription };
+}
+
+function cleanApiKeyValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .trim()
+    .slice(0, 512);
+}
+
+export function getAdminEngineKeys(): {
+  keys: StoredEngineKeys;
+  customBackendUrl: string;
+} {
+  const store = ensureStoreLoaded();
+  return {
+    keys: {
+      geminiKey:
+        store.adminEngineKeys?.geminiKey ||
+        process.env.GEMINI_API_KEY ||
+        process.env.VITE_GEMINI_API_KEY ||
+        '',
+      hfToken:
+        store.adminEngineKeys?.hfToken ||
+        process.env.HF_TOKEN ||
+        process.env.VITE_HF_TOKEN ||
+        '',
+      siliconFlowKey:
+        store.adminEngineKeys?.siliconFlowKey ||
+        process.env.SILICONFLOW_API_KEY ||
+        process.env.VITE_SILICONFLOW_KEY ||
+        '',
+      pollinationsKey:
+        store.adminEngineKeys?.pollinationsKey ||
+        process.env.POLLINATIONS_API_KEY ||
+        process.env.VITE_POLLINATIONS_KEY ||
+        process.env.VITE_POLLINATIONS_API_KEY ||
+        '',
+      digenKey:
+        store.adminEngineKeys?.digenKey ||
+        process.env.DIGEN_API_KEY ||
+        process.env.VITE_DIGEN_API_KEY ||
+        '',
+      agnesKey:
+        store.adminEngineKeys?.agnesKey ||
+        process.env.AGNES_API_KEY ||
+        process.env.VITE_AGNES_API_KEY ||
+        '',
+      falKey:
+        store.adminEngineKeys?.falKey ||
+        process.env.FAL_KEY ||
+        process.env.VITE_FAL_KEY ||
+        '',
+      replicateToken:
+        store.adminEngineKeys?.replicateToken ||
+        process.env.REPLICATE_API_TOKEN ||
+        process.env.VITE_REPLICATE_API_TOKEN ||
+        '',
+      togetherKey:
+        store.adminEngineKeys?.togetherKey ||
+        process.env.TOGETHER_API_KEY ||
+        process.env.VITE_TOGETHER_API_KEY ||
+        '',
+      groqKey:
+        store.adminEngineKeys?.groqKey ||
+        process.env.GROQ_API_KEY ||
+        process.env.VITE_GROQ_API_KEY ||
+        '',
+      openRouterKey:
+        store.adminEngineKeys?.openRouterKey ||
+        process.env.OPENROUTER_API_KEY ||
+        process.env.VITE_OPENROUTER_API_KEY ||
+        '',
+    },
+    customBackendUrl: store.customBackendUrl || '',
+  };
+}
+
+export function saveAdminEngineKeys(
+  nextKeys: Partial<StoredEngineKeys>,
+  customBackendUrl?: string
+): { keys: StoredEngineKeys; customBackendUrl: string } {
+  const store = ensureStoreLoaded();
+  store.adminEngineKeys = {
+    geminiKey: cleanApiKeyValue(nextKeys.geminiKey),
+    hfToken: cleanApiKeyValue(nextKeys.hfToken),
+    siliconFlowKey: cleanApiKeyValue(nextKeys.siliconFlowKey),
+    pollinationsKey: cleanApiKeyValue(nextKeys.pollinationsKey),
+    digenKey: cleanApiKeyValue(nextKeys.digenKey),
+    agnesKey: cleanApiKeyValue(nextKeys.agnesKey),
+    falKey: cleanApiKeyValue(nextKeys.falKey),
+    replicateToken: cleanApiKeyValue(nextKeys.replicateToken),
+    togetherKey: cleanApiKeyValue(nextKeys.togetherKey),
+    groqKey: cleanApiKeyValue(nextKeys.groqKey),
+    openRouterKey: cleanApiKeyValue(nextKeys.openRouterKey),
+  };
+  if (typeof customBackendUrl === 'string') {
+    store.customBackendUrl = cleanApiKeyValue(customBackendUrl).slice(0, 512);
+  }
+  persistStore();
+  return {
+    keys: store.adminEngineKeys,
+    customBackendUrl: store.customBackendUrl || '',
+  };
+}
+
+export function resolveServerApiKey(
+  requestKey: string | undefined,
+  keyName: keyof StoredEngineKeys,
+  ...envKeys: string[]
+): string {
+  const fromReq = (requestKey || '').trim();
+  if (fromReq) return fromReq;
+
+  const store = ensureStoreLoaded();
+  const fromAdmin = (store.adminEngineKeys?.[keyName] || '').trim();
+  if (fromAdmin) return fromAdmin;
+
+  for (const envName of envKeys) {
+    const val = (process.env[envName] || '').trim();
+    if (val) return val;
+  }
+  return '';
+}
