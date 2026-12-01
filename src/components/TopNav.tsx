@@ -17,6 +17,7 @@ interface TopNavProps {
   onOpenProModal: () => void;
   onOpenAdminApprovals: () => void;
   isAdminUnlocked: boolean;
+  isAdminVip: boolean;
   subscription: UserSubscriptionState;
   strings: UIStrings;
   developerAvatarUrl?: string | null;
@@ -31,6 +32,7 @@ export function TopNav({
   onOpenProModal,
   onOpenAdminApprovals,
   isAdminUnlocked,
+  isAdminVip,
   subscription,
   strings,
   developerAvatarUrl,
@@ -133,7 +135,14 @@ export function TopNav({
             </button>
           )}
 
-          {isProActive ? (
+          {isAdminVip ? (
+            <span
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.35)]"
+              title="Permanent Admin VIP: Unlimited 10s/15s Videos, 4K Ultra HD & Zero Daily Limits"
+            >
+              <span>👑 Admin Unlimited</span>
+            </span>
+          ) : isProActive ? (
             <button
               type="button"
               onClick={onOpenProModal}
@@ -157,7 +166,7 @@ export function TopNav({
             </button>
           )}
 
-          {!isProActive && (
+          {!isAdminVip && !isProActive && (
             <span className="hidden md:inline-block text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap shrink-0">
               {subscription.credits > 0
                 ? `${subscription.credits}/${subscription.dailyFreeTotal} Free 5s${

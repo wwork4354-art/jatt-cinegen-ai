@@ -4,6 +4,9 @@ import type { AspectRatio } from '../types/studio';
 import {
   buildVideoNegativePrompt,
   enhanceTextToVideoPromptFraming,
+  injectVideoContentTypePrompt,
+  normalizeVideoContentType,
+  type VideoContentTypeId,
 } from '../../shared/videoPromptFraming';
 
 export interface ClientGpuVideoResult {
@@ -1288,6 +1291,7 @@ export async function runDirectBrowserAiVideo(params: {
   prompt: string;
   mode: 'text-to-video' | 'image-to-video';
   aspectRatio: AspectRatio;
+  videoType?: VideoContentTypeId;
   duration?: '5s' | '10s' | '15s';
   seed?: number;
   imageDataUrl?: string;
@@ -1305,6 +1309,7 @@ export async function runDirectBrowserAiVideo(params: {
     prompt,
     mode,
     aspectRatio,
+    videoType,
     duration,
     seed,
     imageDataUrl,
@@ -1328,11 +1333,13 @@ export async function runDirectBrowserAiVideo(params: {
   const resolvedReplicate = replicateToken?.trim() || '';
   const resolvedDigen = digenKey?.trim() || '';
 
-  const effectivePrompt =
+  const safeVideoType = normalizeVideoContentType(videoType);
+  const framedBase =
     mode === 'text-to-video' ? enhanceTextToVideoPromptFraming(prompt) : prompt;
-  const negativePrompt = buildVideoNegativePrompt(effectivePrompt);
+  const effectivePrompt = injectVideoContentTypePrompt(framedBase, safeVideoType);
+  const negativePrompt = buildVideoNegativePrompt(effectivePrompt, undefined, safeVideoType);
 
-  const cacheKey = `${mode}|${aspectRatio}|${seed ?? 'rand'}|${effectivePrompt.toLowerCase().trim()}|${
+  const cacheKey = `${mode}|${safeVideoType}|${aspectRatio}|${seed ?? 'rand'}|${effectivePrompt.toLowerCase().trim()}|${
     imageDataUrl ? `${imageDataUrl.slice(0, 64)}:${imageDataUrl.length}` : ''
   }`;
   const cachedHit = getClientCachedVideo(cacheKey);

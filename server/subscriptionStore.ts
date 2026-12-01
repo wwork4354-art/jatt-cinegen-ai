@@ -40,6 +40,7 @@ export interface ServerClientSubscription {
   subscriptionStartDate: number | null;
   subscriptionExpiryDate: number | null;
   updatedAt: number;
+  isAdminVip?: boolean;
 }
 
 export interface StoredEngineKeys {
@@ -313,6 +314,20 @@ function evaluateSubscriptionWindow(
     changed = true;
   }
 
+  // 0. Permanent Admin VIP override (unlocked via Admin PIN 1122)
+  if (next.isAdminVip === true) {
+    if (next.planStatus !== 'pro' || next.credits !== PRO_UNLIMITED_CREDITS) {
+      next = {
+        ...next,
+        planStatus: 'pro',
+        credits: PRO_UNLIMITED_CREDITS,
+        updatedAt: now,
+      };
+      changed = true;
+    }
+    return { updated: next, changed };
+  }
+
   // 1. Exact 30-day automatic Pro expiry -> falls back cleanly to Free Daily Limit (2/day, 5s only)
   if (
     next.planStatus === 'pro' &&
@@ -419,6 +434,7 @@ export function isDeviceOrClientProActive(
 ): boolean {
   if (!clientIdRaw && !deviceFingerprintRaw) return false;
   const sub = getOrEvaluateClientSubscription(clientIdRaw || '', deviceFingerprintRaw);
+  if (sub.isAdminVip === true) return true;
   return (
     sub.planStatus === 'pro' &&
     typeof sub.subscriptionExpiryDate === 'number' &&
@@ -444,6 +460,11 @@ export function consumeGenerationQuota(input: {
   const store = ensureStoreLoaded();
   const now = Date.now();
   const current = getOrEvaluateClientSubscription(clientId, deviceFingerprint);
+
+  // Permanent Admin VIP: unlimited 5s, 10s, 15s, 4K with zero daily limits
+  if (current.isAdminVip === true) {
+    return { allowed: true, subscription: current };
+  }
 
   // Active Pro: unlimited 5s, 10s, and 15s for exact 30 days
   if (
@@ -519,6 +540,72 @@ export function activateProForClient(
   syncSubscriptionToSupabaseAsync(updated);
 
   return updated;
+}
+
+export function grantAdminVipForDevice(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): ServerClientSubscription {
+  const { canonicalKey, clientId, deviceFingerprint } = resolveCanonicalKey(
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
+  const store = ensureStoreLoaded();
+  const existing = store.subscriptions[canonicalKey];
+  const now = Date.now();
+
+  const updated: ServerClientSubscription = {
+    clientId: clientId !== 'anonymous' ? clientId : existing?.clientId || 'admin_vip',
+    deviceFingerprint: existing?.deviceFingerprint || deviceFingerprint,
+    planStatus: 'pro',
+    credits: PRO_UNLIMITED_CREDITS,
+    dailyFreeTotal: existing?.dailyFreeTotal ?? DAY_1_FREE_CREDITS,
+    isDayOne: existing?.isDayOne ?? true,
+    firstSeenAt: existing?.firstSeenAt ?? now,
+    quotaWindowStart: existing?.quotaWindowStart ?? now,
+    nextResetAt: existing?.nextResetAt ?? now + ONE_DAY_MS,
+    subscriptionStartDate: existing?.subscriptionStartDate ?? now,
+    subscriptionExpiryDate: existing?.subscriptionExpiryDate ?? null,
+    updatedAt: now,
+    isAdminVip: true,
+  };
+  store.subscriptions[canonicalKey] = updated;
+  persistStore();
+  syncSubscriptionToSupabaseAsync(updated);
+  return updated;
+}
+
+export function revokeAdminVipForDevice(
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string
+): ServerClientSubscription {
+  const { canonicalKey, clientId, deviceFingerprint } = resolveCanonicalKey(
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
+  const store = ensureStoreLoaded();
+  const existing = store.subscriptions[canonicalKey];
+  const now = Date.now();
+  if (!existing) {
+    return getOrEvaluateClientSubscription(clientId, deviceFingerprint);
+  }
+  const hasActivePaidPro =
+    typeof existing.subscriptionExpiryDate === 'number' && now <= existing.subscriptionExpiryDate;
+  const resetSub: ServerClientSubscription = {
+    ...existing,
+    isAdminVip: false,
+    planStatus: hasActivePaidPro ? 'pro' : 'trial',
+    credits: hasActivePaidPro
+      ? PRO_UNLIMITED_CREDITS
+      : existing.isDayOne
+      ? DAY_1_FREE_CREDITS
+      : DAILY_FREE_CREDITS,
+    updatedAt: now,
+  };
+  store.subscriptions[canonicalKey] = resetSub;
+  persistStore();
+  syncSubscriptionToSupabaseAsync(resetSub);
+  return resetSub;
 }
 
 export function expireClientSubscriptionOnServer(

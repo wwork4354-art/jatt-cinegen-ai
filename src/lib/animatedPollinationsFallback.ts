@@ -2,7 +2,10 @@ import {
   fetchThreeVideoKeyframesParallel,
   type FastKeyframeResult,
 } from './freeImageWaterfall';
-import { enhanceTextToVideoPromptFraming } from '../../shared/videoPromptFraming';
+import {
+  enhanceTextToVideoPromptFraming,
+  type VideoContentTypeId,
+} from '../../shared/videoPromptFraming';
 import type {
   AspectRatio,
   CameraMotionId,
@@ -25,6 +28,7 @@ export interface AnimatedFallbackParams {
   prompt: string;
   aspectRatio: AspectRatio;
   style: StylePresetId;
+  videoType?: VideoContentTypeId;
   duration: VideoDuration;
   cameraMotion: CameraMotionId;
   quality: VideoQuality;
@@ -188,6 +192,7 @@ export async function renderAnimatedPollinationsFallback(
     prompt,
     aspectRatio,
     style,
+    videoType,
     duration,
     cameraMotion,
     quality,
@@ -220,6 +225,7 @@ export async function renderAnimatedPollinationsFallback(
         scenePrompts,
         aspectRatio,
         style,
+        videoType,
         onStatus: (msg) => onProgress(58, msg),
       });
     keyframes = fetched.map((f) => {

@@ -13,6 +13,27 @@ import { getSyncDeviceFingerprint } from './deviceFingerprint';
 
 const SUBSCRIPTION_STORAGE_KEY = 'jatt_cinegen_subscription_v1';
 const CLIENT_ID_STORAGE_KEY = 'jatt_cinegen_client_id_v1';
+export const ADMIN_UNLOCKED_STORAGE_KEY = 'isAdminUnlocked';
+
+export function readAdminUnlockedFlag(): boolean {
+  try {
+    return localStorage.getItem(ADMIN_UNLOCKED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeAdminUnlockedFlag(enabled: boolean): void {
+  try {
+    if (enabled) {
+      localStorage.setItem(ADMIN_UNLOCKED_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export interface LatestPaymentSummary {
   id: string;
@@ -37,6 +58,7 @@ export interface ServerSubscriptionPayload {
   nextResetAt: number;
   subscriptionStartDate: number | null;
   subscriptionExpiryDate: number | null;
+  isAdminVip?: boolean;
 }
 
 export function getOrCreateClientId(): string {
@@ -82,6 +104,18 @@ export function evaluateExpiryOnState(
   state: UserSubscriptionState,
   now = Date.now()
 ): { nextState: UserSubscriptionState; justExpired: boolean } {
+  if (state.isAdminVip === true || readAdminUnlockedFlag()) {
+    return {
+      nextState: {
+        ...state,
+        isAdminVip: true,
+        planStatus: 'pro',
+        credits: PRO_UNLIMITED_CREDITS,
+      },
+      justExpired: false,
+    };
+  }
+
   const hasExpiry =
     typeof state.subscriptionExpiryDate === 'number' &&
     Number.isFinite(state.subscriptionExpiryDate) &&
@@ -226,12 +260,17 @@ export function loadLocalSubscription(): UserSubscriptionState {
         typeof parsed.lastExpiredPopupShownForExpiry === 'number'
           ? parsed.lastExpiredPopupShownForExpiry
           : null,
+      isAdminVip: Boolean(parsed.isAdminVip) || readAdminUnlockedFlag(),
     };
 
     const { nextState } = evaluateExpiryOnState(hydrated, now);
     return nextState;
   } catch {
-    return createDefaultSubscription(clientId, deviceFp, now);
+    const def = createDefaultSubscription(clientId, deviceFp, now);
+    if (readAdminUnlockedFlag()) {
+      return { ...def, isAdminVip: true, planStatus: 'pro', credits: PRO_UNLIMITED_CREDITS };
+    }
+    return def;
   }
 }
 
@@ -247,6 +286,9 @@ export function isProCurrentlyActive(
   state: UserSubscriptionState,
   now = Date.now()
 ): boolean {
+  if (state.isAdminVip === true || readAdminUnlockedFlag()) {
+    return true;
+  }
   return (
     state.planStatus === 'pro' &&
     typeof state.subscriptionExpiryDate === 'number' &&
@@ -299,11 +341,12 @@ export function mergeServerSubscriptionState(
   current: UserSubscriptionState,
   rs: ServerSubscriptionPayload
 ): UserSubscriptionState {
+  const resolvedAdminVip = Boolean(rs.isAdminVip) || readAdminUnlockedFlag();
   return {
     ...current,
     deviceFingerprint: rs.deviceFingerprint || current.deviceFingerprint,
-    planStatus: rs.planStatus,
-    credits: rs.credits,
+    planStatus: resolvedAdminVip ? 'pro' : rs.planStatus,
+    credits: resolvedAdminVip ? PRO_UNLIMITED_CREDITS : rs.credits,
     dailyFreeTotal: rs.dailyFreeTotal,
     isDayOne: rs.isDayOne,
     firstSeenAt: rs.firstSeenAt,
@@ -311,6 +354,7 @@ export function mergeServerSubscriptionState(
     nextResetAt: rs.nextResetAt,
     subscriptionStartDate: rs.subscriptionStartDate,
     subscriptionExpiryDate: rs.subscriptionExpiryDate,
+    isAdminVip: resolvedAdminVip,
   };
 }
 

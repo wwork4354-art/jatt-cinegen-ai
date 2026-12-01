@@ -17,7 +17,10 @@ import {
   buildVideoNegativePrompt,
   detectPersonOrCharacter,
   enhanceTextToVideoPromptFraming,
+  injectVideoContentTypePrompt,
   isCloseUpRequested,
+  normalizeVideoContentType,
+  type VideoContentTypeId,
 } from './shared/videoPromptFraming.ts';
 import {
   isSafeMediaDataUrl,
@@ -33,6 +36,7 @@ import {
   getAdminEngineKeys,
   getLatestPaymentForClient,
   getOrEvaluateClientSubscription,
+  grantAdminVipForDevice,
   isDeviceOrClientProActive,
   issueAdminSessionToken,
   listAllPaymentsAndVouchers,
@@ -40,6 +44,7 @@ import {
   rejectPaymentRequest,
   resolveServerApiKey,
   revokeAdminSessionToken,
+  revokeAdminVipForDevice,
   saveAdminEngineKeys,
   submitPaymentRequest,
   verifyAdminSessionToken,
@@ -372,12 +377,38 @@ async function startServer() {
     }
 
     adminPinLockouts.delete(clientIp);
+    const body = (req.body || {}) as {
+      clientId?: unknown;
+      deviceFingerprint?: unknown;
+    };
+    const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+    const deviceFingerprint =
+      typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '';
+    const subscription =
+      clientId || deviceFingerprint
+        ? grantAdminVipForDevice(clientId, deviceFingerprint)
+        : undefined;
     const adminToken = issueAdminSessionToken();
-    res.json({ unlocked: true, adminToken });
+    res.json({ unlocked: true, adminToken, subscription });
   });
 
   app.post('/api/admin/logout', (req, res) => {
     revokeAdminSessionToken(req.headers.authorization);
+    const body = (req.body || {}) as {
+      clientId?: unknown;
+      deviceFingerprint?: unknown;
+      clearAdminVip?: unknown;
+    };
+    if (body.clearAdminVip === true) {
+      const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+      const deviceFingerprint =
+        typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '';
+      if (clientId || deviceFingerprint) {
+        const subscription = revokeAdminVipForDevice(clientId, deviceFingerprint);
+        res.json({ ok: true, subscription });
+        return;
+      }
+    }
     res.json({ ok: true });
   });
 
@@ -1358,11 +1389,12 @@ async function startServer() {
   // 1d. Together AI Image Generation Proxy (black-forest-labs/FLUX.1-schnell-Free)
   app.post('/api/generate/together-image', async (req, res) => {
     try {
-      const { prompt, width, height, togetherKey } = req.body as {
+      const { prompt, width, height, togetherKey, videoType } = req.body as {
         prompt?: string;
         width?: number;
         height?: number;
         togetherKey?: string;
+        videoType?: VideoContentTypeId;
       };
 
       const promptCheck = validateSafePromptAndScript(prompt || '', 'Prompt');
@@ -1375,6 +1407,10 @@ async function startServer() {
         res.status(400).json({ error: 'Prompt is required.' });
         return;
       }
+      const styledPrompt = injectVideoContentTypePrompt(
+        cleanPrompt,
+        normalizeVideoContentType(videoType)
+      );
 
       const apiKey = resolveServerApiKey(
         togetherKey,
@@ -1407,7 +1443,7 @@ async function startServer() {
             },
             body: JSON.stringify({
               model,
-              prompt: cleanPrompt,
+              prompt: styledPrompt,
               width: safeWidth,
               height: safeHeight,
               steps: 4,
@@ -1487,6 +1523,7 @@ async function startServer() {
       mode,
       aspectRatio,
       style,
+      videoType,
       duration,
       seed,
       imageDataUrl,
@@ -1505,6 +1542,7 @@ async function startServer() {
       mode?: HfVideoMode;
       aspectRatio?: HfAspectRatio;
       style?: StylePreset;
+      videoType?: VideoContentTypeId;
       duration?: '5s' | '10s' | '15s';
       seed?: number;
       imageDataUrl?: string;
@@ -1538,6 +1576,7 @@ async function startServer() {
     const safeMode: HfVideoMode = mode === 'image-to-video' ? 'image-to-video' : 'text-to-video';
     const safeRatio: HfAspectRatio =
       aspectRatio === '9:16' || aspectRatio === '1:1' ? aspectRatio : '16:9';
+    const safeVideoType: VideoContentTypeId = normalizeVideoContentType(videoType);
     const safeDuration = duration === '10s' || duration === '15s' ? duration : '5s';
     if (
       (safeDuration === '10s' || safeDuration === '15s') &&
@@ -1549,7 +1588,11 @@ async function startServer() {
     const safeSeed = typeof seed === 'number' && Number.isFinite(seed) ? Math.floor(seed) : undefined;
 
     const styleSuffix =
-      style === 'cinematic'
+      safeVideoType === 'realistic-asli'
+        ? style === 'cinematic'
+          ? 'cinematic film lighting, natural camera motion, 4k sharp focus'
+          : ''
+        : style === 'cinematic'
         ? 'cinematic film lighting, dramatic motion, 4k sharp focus'
         : style === 'anime'
         ? 'theatrical anime animation, fluid motion, expressive lighting'
@@ -1563,8 +1606,9 @@ async function startServer() {
       safeMode === 'text-to-video'
         ? enhanceTextToVideoPromptFraming(cleanPrompt)
         : cleanPrompt;
-    const fullPrompt = styleSuffix ? `${framedPrompt}, ${styleSuffix}` : framedPrompt;
-    const negativePrompt = buildVideoNegativePrompt(framedPrompt);
+    const withStylePrompt = styleSuffix ? `${framedPrompt}, ${styleSuffix}` : framedPrompt;
+    const fullPrompt = injectVideoContentTypePrompt(withStylePrompt, safeVideoType);
+    const negativePrompt = buildVideoNegativePrompt(framedPrompt, undefined, safeVideoType);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1936,6 +1980,7 @@ async function startServer() {
         mode,
         prompt,
         style,
+        videoType,
         duration,
         aspectRatio,
         cameraMotion,
@@ -1948,6 +1993,7 @@ async function startServer() {
         mode?: StudioMode;
         prompt?: string;
         style?: StylePreset;
+        videoType?: VideoContentTypeId;
         duration?: string;
         aspectRatio?: AspectRatio;
         cameraMotion?: string;
@@ -1987,6 +2033,13 @@ async function startServer() {
         return;
       }
 
+      const safeVideoType = normalizeVideoContentType(videoType);
+      const injectedPrompt = injectVideoContentTypePrompt(
+        promptCheck.sanitized.trim(),
+        safeVideoType
+      );
+      const negativePrompt = buildVideoNegativePrompt(injectedPrompt, undefined, safeVideoType);
+
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 180000);
 
@@ -2000,7 +2053,9 @@ async function startServer() {
           },
           body: JSON.stringify({
             mode,
-            prompt,
+            prompt: injectedPrompt,
+            negative_prompt: negativePrompt,
+            videoType: safeVideoType,
             style,
             duration,
             aspectRatio,

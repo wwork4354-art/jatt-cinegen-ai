@@ -1,3 +1,7 @@
+import type { VideoContentTypeId } from '../../shared/videoPromptFraming';
+
+export type { VideoContentTypeId };
+
 export type StudioTab =
   | 'text-to-video'
   | 'image-to-video'

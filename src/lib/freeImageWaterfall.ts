@@ -1,3 +1,7 @@
+import {
+  injectVideoContentTypePrompt,
+  type VideoContentTypeId,
+} from '../../shared/videoPromptFraming';
 import { STYLE_PROMPT_SUFFIX, type AspectRatio, type StylePresetId } from '../types/studio';
 import { getCuratedHdPhotoUrls, searchWikimediaCommonsPhotos } from './realPhotoFallback';
 
@@ -15,8 +19,8 @@ export function sanitizeSafePrompt(rawPrompt: string): string {
     .replace(/["'`<>\\]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (collapsed.length <= 280) return collapsed;
-  return collapsed.slice(0, 280).trim();
+  if (collapsed.length <= 560) return collapsed;
+  return collapsed.slice(0, 560).trim();
 }
 
 export function getWaterfallDimensions(aspectRatio: AspectRatio): {
@@ -416,12 +420,13 @@ export async function fetchFreeAiImageWithWaterfall(params: {
   prompt: string;
   aspectRatio: AspectRatio;
   style: StylePresetId;
+  videoType?: VideoContentTypeId;
   seed?: number;
   togetherKey?: string;
   onStatus?: (msg: string) => void;
   onProgress?: (percent: number, msg: string) => void;
 }): Promise<FetchedAiImageResult> {
-  const { prompt, aspectRatio, style, togetherKey, onStatus, onProgress } = params;
+  const { prompt, aspectRatio, style, videoType, togetherKey, onStatus, onProgress } = params;
   const randomSeed = params.seed ?? Math.floor(100000 + Math.random() * 8999999);
   const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio);
 
@@ -430,10 +435,14 @@ export async function fetchFreeAiImageWithWaterfall(params: {
     onProgress?.(percent, msg);
   };
 
-  const styleSuffix = STYLE_PROMPT_SUFFIX[style] ?? '';
-  const cleanPrompt = sanitizeSafePrompt(
-    styleSuffix ? `${prompt}, ${styleSuffix}` : prompt
-  );
+  const skipConflictingCartoonSuffix =
+    videoType === 'realistic-asli' && (style === 'anime' || style === '3d-render');
+  const styleSuffix = skipConflictingCartoonSuffix ? '' : STYLE_PROMPT_SUFFIX[style] ?? '';
+  const combinedPrompt = styleSuffix ? `${prompt}, ${styleSuffix}` : prompt;
+  const typedPrompt = videoType
+    ? injectVideoContentTypePrompt(combinedPrompt, videoType)
+    : combinedPrompt;
+  const cleanPrompt = sanitizeSafePrompt(typedPrompt);
 
   // Instant smart cache hit when deterministic seed/prompt already rendered
   if (params.seed !== undefined) {
@@ -567,15 +576,20 @@ async function tryPollinationsKeyframe(params: {
   scenePrompt: string;
   aspectRatio: AspectRatio;
   style: StylePresetId;
+  videoType?: VideoContentTypeId;
   seed: number;
   preferTurboFirst?: boolean;
 }): Promise<FastKeyframeResult | null> {
-  const { scenePrompt, aspectRatio, style, seed, preferTurboFirst } = params;
+  const { scenePrompt, aspectRatio, style, videoType, seed, preferTurboFirst } = params;
   const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio);
-  const styleSuffix = STYLE_PROMPT_SUFFIX[style] ?? '';
-  const cleanPrompt = sanitizeSafePrompt(
-    styleSuffix ? `${scenePrompt}, ${styleSuffix}` : scenePrompt
-  );
+  const skipConflictingCartoonSuffix =
+    videoType === 'realistic-asli' && (style === 'anime' || style === '3d-render');
+  const styleSuffix = skipConflictingCartoonSuffix ? '' : STYLE_PROMPT_SUFFIX[style] ?? '';
+  const combinedPrompt = styleSuffix ? `${scenePrompt}, ${styleSuffix}` : scenePrompt;
+  const typedPrompt = videoType
+    ? injectVideoContentTypePrompt(combinedPrompt, videoType)
+    : combinedPrompt;
+  const cleanPrompt = sanitizeSafePrompt(typedPrompt);
   const encodedPrompt = encodeURIComponent(cleanPrompt);
 
   const fluxUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${fetchWidth}&height=${fetchHeight}&nologo=true&private=true&model=flux&seed=${seed}`;
@@ -619,9 +633,10 @@ export async function fetchThreeVideoKeyframesParallel(params: {
   scenePrompts: [string, string, string];
   aspectRatio: AspectRatio;
   style: StylePresetId;
+  videoType?: VideoContentTypeId;
   onStatus?: (msg: string) => void;
 }): Promise<[FastKeyframeResult, FastKeyframeResult, FastKeyframeResult]> {
-  const { basePrompt, scenePrompts, aspectRatio, style, onStatus } = params;
+  const { basePrompt, scenePrompts, aspectRatio, style, videoType, onStatus } = params;
   const baseSeed = Math.floor(100000 + Math.random() * 8999999);
 
   onStatus?.('Generating 3 distinct AI cinematic frames (Pollinations Flux & Turbo)...');
@@ -631,6 +646,7 @@ export async function fetchThreeVideoKeyframesParallel(params: {
       scenePrompt: scenePrompts[0],
       aspectRatio,
       style,
+      videoType,
       seed: baseSeed,
       preferTurboFirst: false,
     }),
@@ -638,6 +654,7 @@ export async function fetchThreeVideoKeyframesParallel(params: {
       scenePrompt: scenePrompts[1],
       aspectRatio,
       style,
+      videoType,
       seed: baseSeed + 137,
       preferTurboFirst: true,
     }),
@@ -645,6 +662,7 @@ export async function fetchThreeVideoKeyframesParallel(params: {
       scenePrompt: scenePrompts[2],
       aspectRatio,
       style,
+      videoType,
       seed: baseSeed + 293,
       preferTurboFirst: false,
     }),

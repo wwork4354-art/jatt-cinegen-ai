@@ -31,7 +31,10 @@ import {
   validateMediaUploadFile,
   validateSafePromptAndScript,
 } from '../../shared/securityShield';
-import { enhanceTextToVideoPromptFraming } from '../../shared/videoPromptFraming';
+import {
+  enhanceTextToVideoPromptFraming,
+  type VideoContentTypeId,
+} from '../../shared/videoPromptFraming';
 import { LANGUAGES, type LanguageCode, type UIStrings } from '../lib/i18n';
 import {
   speakVoiceConfirmation,
@@ -74,6 +77,8 @@ interface PromptPanelProps {
   onAspectRatioChange: (ratio: AspectRatio) => void;
   stylePreset: StylePresetId;
   onStylePresetChange: (style: StylePresetId) => void;
+  videoType: VideoContentTypeId;
+  onVideoTypeChange: (videoType: VideoContentTypeId) => void;
   duration: VideoDuration;
   onDurationChange: (duration: VideoDuration) => void;
   cameraMotion: CameraMotionId;
@@ -203,6 +208,8 @@ export function PromptPanel({
   onAspectRatioChange,
   stylePreset,
   onStylePresetChange,
+  videoType,
+  onVideoTypeChange,
   duration,
   onDurationChange,
   cameraMotion,
@@ -1412,6 +1419,62 @@ export function PromptPanel({
       </div>
       )}
 
+      {/* Video Type / Style Selector (Right below Prompt Box in Text to Video, Image to Video & AI Lip-Sync) */}
+      <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#07090E]/75 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold tracking-wide text-slate-200">
+            Video Type / Style Mode
+          </span>
+          <span className="text-[11px] font-medium text-cyan-300/90">
+            {videoType === 'realistic-asli'
+              ? 'Anti-Cartoon Real Life Filter ON'
+              : videoType === 'cartoon-3d'
+              ? '3D Pixar Animation Active'
+              : 'Kids Nursery Rhymes Active'}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Video Type Selector">
+          {(
+            [
+              {
+                id: 'realistic-asli' as VideoContentTypeId,
+                label: '🎬 Realistic (Asli Video)',
+                hint: '8K DSLR Real Life · No Cartoon',
+              },
+              {
+                id: 'cartoon-3d' as VideoContentTypeId,
+                label: '🎨 Cartoon / 3D Animation',
+                hint: 'Pixar-Style Animated Characters',
+              },
+              {
+                id: 'kids-rhymes' as VideoContentTypeId,
+                label: '🎵 Kids Rhymes / Nursery',
+                hint: 'Bright Musical Nursery Video',
+              },
+            ]
+          ).map((opt) => {
+            const active = videoType === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => onVideoTypeChange(opt.id)}
+                className={`flex min-h-[46px] flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                  active
+                    ? 'border-cyan-400 bg-cyan-400/15 text-cyan-100 ring-1 ring-cyan-400/40'
+                    : 'border-white/10 bg-[#0D1118]/90 text-slate-300 hover:border-white/25 hover:text-white'
+                }`}
+              >
+                <span className="text-xs font-bold leading-tight">{opt.label}</span>
+                <span className="mt-0.5 text-[10px] text-slate-400 leading-tight">{opt.hint}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Character Face & Identity Consistency Lock (Image & Video) */}
       {!isLipSyncMode && (
         <CharacterLockCard
@@ -1567,14 +1630,25 @@ export function PromptPanel({
             </button>
             <button
               type="button"
-              onClick={() => onQualityChange('4k')}
+              onClick={() => {
+                if (!isProActive) {
+                  onProDurationBlocked();
+                  return;
+                }
+                onQualityChange('4k');
+              }}
               className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition-colors ${
-                quality === '4k'
+                isProActive && quality === '4k'
                   ? 'border-cyan-400 bg-cyan-400/15 text-cyan-200'
+                  : !isProActive
+                  ? 'border-amber-400/25 bg-[#07090E]/75 text-amber-200/90 hover:border-amber-400/50'
                   : 'border-white/10 bg-[#07090E]/75 text-slate-300 hover:border-white/25'
               }`}
             >
-              <span className="text-xs font-semibold whitespace-nowrap">{strings.ultraHd}</span>
+              <span className="flex items-center gap-1 text-xs font-semibold whitespace-nowrap">
+                {!isProActive && <Lock className="h-3 w-3 shrink-0 text-amber-300" />}
+                <span>{strings.ultraHd}{!isProActive ? ' (Pro)' : ''}</span>
+              </span>
               <span className="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap">3840×2160</span>
             </button>
           </div>
@@ -1670,14 +1744,25 @@ export function PromptPanel({
 
               <button
                 type="button"
-                onClick={() => onQualityChange('4k')}
+                onClick={() => {
+                  if (!isProActive) {
+                    onProDurationBlocked();
+                    return;
+                  }
+                  onQualityChange('4k');
+                }}
                 className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
-                  quality === '4k'
+                  isProActive && quality === '4k'
                     ? 'border-cyan-400 bg-cyan-400/15 text-cyan-200'
+                    : !isProActive
+                    ? 'border-amber-400/25 bg-[#07090E]/75 text-amber-200/90 hover:border-amber-400/50'
                     : 'border-white/10 bg-[#07090E]/75 text-slate-300 hover:border-white/25'
                 }`}
               >
-                <span className="text-xs font-semibold whitespace-nowrap">{strings.ultraHd}</span>
+                <span className="flex items-center gap-1 text-xs font-semibold whitespace-nowrap">
+                  {!isProActive && <Lock className="h-3 w-3 shrink-0 text-amber-300" />}
+                  <span>{strings.ultraHd}{!isProActive ? ' (Pro)' : ''}</span>
+                </span>
                 <span className="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap">3840×2160</span>
               </button>
             </div>

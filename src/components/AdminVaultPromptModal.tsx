@@ -1,5 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Lock, ShieldAlert, Unlock, X } from 'lucide-react';
+import { getPersistentDeviceFingerprint } from '../lib/deviceFingerprint';
+import {
+  getOrCreateClientId,
+  type ServerSubscriptionPayload,
+} from '../lib/subscriptionClient';
 
 const ADMIN_LOCKOUT_STORAGE_KEY = 'jatt_cinegen_admin_lockout_until';
 const VAULT_SALT = 'jatt-cinegen-vault-v1';
@@ -50,7 +55,7 @@ function clearPersistedLockout(): void {
 
 interface AdminVaultPromptModalProps {
   isOpen: boolean;
-  onUnlockSuccess: (adminToken?: string) => void;
+  onUnlockSuccess: (adminToken?: string, subscription?: ServerSubscriptionPayload) => void;
   onClose: () => void;
 }
 
@@ -129,12 +134,19 @@ export function AdminVaultPromptModal({
       let serverResponded = false;
       let retryAfter = 60;
       let receivedToken: string | undefined;
+      let receivedSub: ServerSubscriptionPayload | undefined;
 
       try {
+        const deviceFingerprint = await getPersistentDeviceFingerprint();
+        const clientId = getOrCreateClientId();
         const res = await fetch('/api/admin/verify-vault-pin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: candidate }),
+          body: JSON.stringify({
+            pin: candidate,
+            clientId,
+            deviceFingerprint,
+          }),
         });
         const contentType = res.headers.get('content-type') || '';
         if (res.status !== 404 && contentType.includes('application/json')) {
@@ -142,11 +154,15 @@ export function AdminVaultPromptModal({
           const payload = (await res.json()) as {
             unlocked?: boolean;
             adminToken?: string;
+            subscription?: ServerSubscriptionPayload;
             retryAfterSeconds?: number;
           };
           verified = Boolean(res.ok && payload.unlocked);
           if (verified && typeof payload.adminToken === 'string') {
             receivedToken = payload.adminToken;
+          }
+          if (verified && payload.subscription) {
+            receivedSub = payload.subscription;
           }
           if (!verified && typeof payload.retryAfterSeconds === 'number') {
             retryAfter = Math.max(1, payload.retryAfterSeconds);
@@ -164,7 +180,7 @@ export function AdminVaultPromptModal({
         clearPersistedLockout();
         setPinInput('');
         setErrorMsg(null);
-        onUnlockSuccess(receivedToken);
+        onUnlockSuccess(receivedToken, receivedSub);
       } else {
         triggerLockout(retryAfter);
       }

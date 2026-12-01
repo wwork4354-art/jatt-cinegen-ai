@@ -1,3 +1,17 @@
+export type VideoContentTypeId = 'realistic-asli' | 'cartoon-3d' | 'kids-rhymes';
+
+export const VIDEO_CONTENT_TYPE_PROMPTS: Record<VideoContentTypeId, string> = {
+  'realistic-asli':
+    'photorealistic, real life footage, natural human skin texture, 8k DSLR camera, cinematic real world lighting, strictly NOT cartoon, NOT anime, NOT 3D illustration',
+  'cartoon-3d':
+    'vibrant 3D Pixar-style cartoon animation, expressive animated characters, colorful stylized world',
+  'kids-rhymes':
+    'bright colorful nursery rhyme animation, cheerful musical kids video, playful characters, soft lighting',
+};
+
+export const REALISTIC_ANTI_CARTOON_NEGATIVE_RULES =
+  'cartoon, anime, 3d illustration, 3d render, pixar, cgi, cel shaded, animated, drawing, painting, comic, manga, stylized character';
+
 export const FULL_BODY_FRAMING_INSTRUCTIONS =
   'full body shot from head to toe, wide angle, front-facing view, clear detailed face, anatomically accurate both arms and hands clearly visible';
 
@@ -15,6 +29,44 @@ const PERSON_OR_CHARACTER_REGEX =
 
 const CLOSEUP_REQUEST_REGEX =
   /\b(close[\s-]?up|closeup|extreme close[\s-]?up|ecu|macro shot|headshot|head[\s-]?shot|bust shot|shoulder[\s-]?up|waist[\s-]?up|medium close|tight shot|tight framing|face only|selfie)\b/i;
+
+export function normalizeVideoContentType(raw?: unknown): VideoContentTypeId {
+  if (raw === 'cartoon-3d' || raw === 'kids-rhymes' || raw === 'realistic-asli') {
+    return raw;
+  }
+  return 'realistic-asli';
+}
+
+export function injectVideoContentTypePrompt(
+  prompt: string,
+  videoType: VideoContentTypeId = 'realistic-asli'
+): string {
+  const trimmed = (prompt || '').trim();
+  if (!trimmed) return trimmed;
+  const resolvedType = normalizeVideoContentType(videoType);
+  const instruction = VIDEO_CONTENT_TYPE_PROMPTS[resolvedType];
+  const lower = trimmed.toLowerCase();
+
+  if (resolvedType === 'realistic-asli') {
+    if (
+      lower.includes('strictly not cartoon, not anime, not 3d illustration') &&
+      lower.includes('photorealistic, real life footage')
+    ) {
+      return trimmed;
+    }
+  } else if (resolvedType === 'cartoon-3d') {
+    if (lower.includes('vibrant 3d pixar-style cartoon animation')) {
+      return trimmed;
+    }
+  } else if (resolvedType === 'kids-rhymes') {
+    if (lower.includes('bright colorful nursery rhyme animation')) {
+      return trimmed;
+    }
+  }
+
+  const separator = /[,;.!?]\s*$/.test(trimmed) ? ' ' : ', ';
+  return `${trimmed}${separator}${instruction}`;
+}
 
 export function detectPersonOrCharacter(prompt: string): boolean {
   if (!prompt || !prompt.trim()) return false;
@@ -70,8 +122,17 @@ export function enhanceTextToVideoPromptFraming(prompt: string): string {
   return `${trimmed}${separator}${clausesToAppend.join(', ')}`;
 }
 
-export function buildVideoNegativePrompt(prompt: string, extraNegative?: string): string {
+export function buildVideoNegativePrompt(
+  prompt: string,
+  extraNegative?: string,
+  videoType: VideoContentTypeId = 'realistic-asli'
+): string {
   const parts: string[] = [];
+  const resolvedType = normalizeVideoContentType(videoType);
+
+  if (resolvedType === 'realistic-asli') {
+    parts.push(REALISTIC_ANTI_CARTOON_NEGATIVE_RULES);
+  }
 
   if (detectPersonOrCharacter(prompt)) {
     parts.push(

@@ -35,6 +35,7 @@ export interface UserSubscriptionState {
   subscriptionExpiryDate: number | null;
   pendingRequestId: string | null;
   lastExpiredPopupShownForExpiry: number | null;
+  isAdminVip?: boolean;
 }
 
 export interface PaymentRequestRecord {

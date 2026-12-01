@@ -28,7 +28,10 @@ import {
 import { renderFilmDirectorSequence } from './lib/filmDirectorEngine';
 import { compressAudioPayloadIfNeeded, compressImageDataUrl } from './lib/payloadCompressor';
 import { renderAnimatedPollinationsFallback } from './lib/animatedPollinationsFallback';
-import { enhanceTextToVideoPromptFraming } from '../shared/videoPromptFraming';
+import {
+  enhanceTextToVideoPromptFraming,
+  type VideoContentTypeId,
+} from '../shared/videoPromptFraming';
 import {
   applyCharacterConsistencyLock,
   deriveSeedFromText,
@@ -48,13 +51,16 @@ import {
   loadLocalSubscription,
   mergeServerSubscriptionState,
   notifyServerSubscriptionExpired,
+  readAdminUnlockedFlag,
   saveLocalSubscription,
+  writeAdminUnlockedFlag,
   type LatestPaymentSummary,
 } from './lib/subscriptionClient';
 import { getPersistentDeviceFingerprint } from './lib/deviceFingerprint';
 import {
   DAILY_LIMIT_REACHED_MESSAGE,
   PRO_DURATION_LOCKED_MESSAGE,
+  PRO_UNLIMITED_CREDITS,
   type UserSubscriptionState,
 } from '../shared/subscriptionTypes';
 import { getLanguageMeta, getUIStrings, type LanguageCode } from './lib/i18n';
@@ -142,6 +148,7 @@ export default function App() {
 
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [stylePreset, setStylePreset] = useState<StylePresetId>('cinematic');
+  const [videoType, setVideoType] = useState<VideoContentTypeId>('realistic-asli');
   const [duration, setDuration] = useState<VideoDuration>('5s');
   const [cameraMotion, setCameraMotion] = useState<CameraMotionId>('dolly-push');
   const [quality, setQuality] = useState<VideoQuality>('720p');
@@ -216,6 +223,7 @@ export default function App() {
   const [isEngineVaultOpen, setIsEngineVaultOpen] = useState(false);
   const [isAdminVaultPromptOpen, setIsAdminVaultPromptOpen] = useState(false);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [isAdminVip, setIsAdminVip] = useState<boolean>(() => readAdminUnlockedFlag());
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [isAdminApprovalOpen, setIsAdminApprovalOpen] = useState(false);
   const [adminPanelTab, setAdminPanelTab] = useState<AdminPanelTab>('payments');
@@ -511,6 +519,26 @@ export default function App() {
         const now = Date.now();
         let next = mergeServerSubscriptionState(baseWithFp, rs);
 
+        if (rs.isAdminVip === true) {
+          writeAdminUnlockedFlag(true);
+          setIsAdminVip(true);
+          next = {
+            ...next,
+            isAdminVip: true,
+            planStatus: 'pro',
+            credits: PRO_UNLIMITED_CREDITS,
+          };
+          subscriptionRef.current = next;
+          setSubscription(next);
+          saveLocalSubscription(next);
+          return;
+        }
+
+        if (readAdminUnlockedFlag()) {
+          writeAdminUnlockedFlag(false);
+          setIsAdminVip(false);
+        }
+
         if (
           rs.planStatus === 'pro' &&
           typeof rs.subscriptionExpiryDate === 'number' &&
@@ -609,7 +637,8 @@ export default function App() {
         subscriptionRef.current.deviceFingerprint === fp
           ? subscriptionRef.current
           : { ...subscriptionRef.current, deviceFingerprint: fp };
-      const proActive = isProCurrentlyActive(current);
+      const adminVipNow = isAdminVip && Boolean(current.isAdminVip);
+      const proActive = adminVipNow || isProCurrentlyActive(current);
 
       if (!proActive && kind === 'video' && (requestedDuration === '10s' || requestedDuration === '15s')) {
         openProDurationModal();
@@ -1270,7 +1299,9 @@ export default function App() {
             mode: targetMode,
             aspectRatio,
             style: stylePreset,
-            duration: isProCurrentlyActive(subscriptionRef.current) ? duration : '5s',
+            videoType,
+            duration:
+              isAdminVip || isProCurrentlyActive(subscriptionRef.current) ? duration : '5s',
             seed: characterFaceLock.enabled ? lockedSeed : undefined,
             imageDataUrl: targetMode === 'image-to-video' ? imagePayload : undefined,
             geminiKey: activeGeminiKey || undefined,
@@ -1397,6 +1428,7 @@ export default function App() {
           prompt: effectivePrompt,
           mode: targetMode,
           aspectRatio,
+          videoType,
           duration,
           seed: characterFaceLock.enabled ? lockedSeed : undefined,
           imageDataUrl: targetMode === 'image-to-video' ? imagePayload : undefined,
@@ -1460,6 +1492,7 @@ export default function App() {
           prompt: effectivePrompt,
           aspectRatio,
           style: stylePreset,
+          videoType,
           duration,
           cameraMotion,
           quality,
@@ -1877,6 +1910,7 @@ export default function App() {
           prompt: resolvedPrompt,
           aspectRatio,
           style: stylePreset,
+          videoType,
           seed: characterFaceLock.enabled ? lockedSeed : undefined,
           togetherKey: activeTogetherKey || undefined,
           onStatus: (msg) => {
@@ -1960,7 +1994,9 @@ export default function App() {
           mode: activeTab,
           prompt: trimmedPrompt,
           style: stylePreset,
-          duration: isProCurrentlyActive(subscriptionRef.current) ? duration : '5s',
+          videoType,
+          duration:
+            isAdminVip || isProCurrentlyActive(subscriptionRef.current) ? duration : '5s',
           aspectRatio,
           cameraMotion,
           quality,
@@ -2111,7 +2147,9 @@ export default function App() {
     setAspectRatio(item.aspectRatio ?? '16:9');
     setStylePreset(item.style ?? 'cinematic');
     if (item.duration) {
-      setDuration(isProCurrentlyActive(subscriptionRef.current) ? item.duration : '5s');
+      setDuration(
+        isAdminVip || isProCurrentlyActive(subscriptionRef.current) ? item.duration : '5s'
+      );
     }
     if (item.cameraMotion) setCameraMotion(item.cameraMotion);
     if (item.quality) setQuality(item.quality);
@@ -2128,7 +2166,7 @@ export default function App() {
       setLifetimeSubTab(item.kind === 'image' ? 'generate-image' : 'generate-video');
     }
     setActiveTab(validTab);
-  }, []);
+  }, [isAdminVip]);
 
   const handleAnimateImage = useCallback(
     async (item: CreationItem) => {
@@ -2195,6 +2233,7 @@ export default function App() {
           }
         }}
         isAdminUnlocked={isAdminUnlocked}
+        isAdminVip={isAdminVip}
         subscription={subscription}
         strings={strings}
         developerAvatarUrl={developerProfile.avatarDataUrl}
@@ -2258,7 +2297,7 @@ export default function App() {
                     offlineImageMode={lifetimeOfflineImageMode}
                     onOfflineImageModeChange={setLifetimeOfflineImageMode}
                     cooldownSeconds={cooldownSeconds}
-                    isProActive={isProCurrentlyActive(subscription)}
+                    isProActive={isAdminVip || isProCurrentlyActive(subscription)}
                     onProDurationBlocked={openProDurationModal}
                     isGenerating={progress.active}
                     onGenerate={() => runLifetimeFreeGeneration()}
@@ -2321,6 +2360,16 @@ export default function App() {
                     onAspectRatioChange={setAspectRatio}
                     stylePreset={stylePreset}
                     onStylePresetChange={setStylePreset}
+                    videoType={videoType}
+                    onVideoTypeChange={(nextType) => {
+                      setVideoType(nextType);
+                      if (
+                        nextType === 'realistic-asli' &&
+                        (stylePreset === 'anime' || stylePreset === '3d-render')
+                      ) {
+                        setStylePreset('cinematic');
+                      }
+                    }}
                     duration={duration}
                     onDurationChange={setDuration}
                     cameraMotion={cameraMotion}
@@ -2393,7 +2442,7 @@ export default function App() {
                     voiceReadbackEnabled={voiceReadbackEnabled}
                     onVoiceReadbackChange={setVoiceReadbackEnabled}
                     cooldownSeconds={cooldownSeconds}
-                    isProActive={isProCurrentlyActive(subscription)}
+                    isProActive={isAdminVip || isProCurrentlyActive(subscription)}
                     freeQuotaRemaining={subscription.credits}
                     freeQuotaTotal={subscription.dailyFreeTotal}
                     isDayOne={subscription.isDayOne}
@@ -2505,11 +2554,32 @@ export default function App() {
 
       <AdminVaultPromptModal
         isOpen={isAdminVaultPromptOpen}
-        onUnlockSuccess={(issuedToken) => {
+        onUnlockSuccess={(issuedToken, unlockedSub) => {
+          writeAdminUnlockedFlag(true);
+          setIsAdminVip(true);
           setIsAdminVaultPromptOpen(false);
           setIsAdminUnlocked(true);
           if (issuedToken) {
             setAdminToken(issuedToken);
+          }
+          if (unlockedSub) {
+            const merged = mergeServerSubscriptionState(subscriptionRef.current, {
+              ...unlockedSub,
+              isAdminVip: true,
+            });
+            subscriptionRef.current = merged;
+            setSubscription(merged);
+            saveLocalSubscription(merged);
+          } else {
+            const upgraded: UserSubscriptionState = {
+              ...subscriptionRef.current,
+              isAdminVip: true,
+              planStatus: 'pro',
+              credits: PRO_UNLIMITED_CREDITS,
+            };
+            subscriptionRef.current = upgraded;
+            setSubscription(upgraded);
+            saveLocalSubscription(upgraded);
           }
           setAdminPanelTab('api-keys');
           setIsAdminApprovalOpen(true);
