@@ -719,7 +719,7 @@ export default function App() {
 
   useEffect(() => {
     const handleGlobalShortcut = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         triggerAdminVault();
       }

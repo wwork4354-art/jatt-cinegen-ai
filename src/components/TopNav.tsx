@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Crown, Lock, ShieldCheck } from 'lucide-react';
+import { Crown, ShieldCheck } from 'lucide-react';
 import type { UIStrings } from '../lib/i18n';
 import {
   getProRemainingStats,
@@ -41,7 +41,7 @@ export function TopNav({
 
   const handleLogoTap = () => {
     const now = Date.now();
-    const recent = logoTapsRef.current.filter((t) => now - t < 2500);
+    const recent = logoTapsRef.current.filter((t) => now - t < 3000);
     recent.push(now);
     if (recent.length >= 5) {
       logoTapsRef.current = [];
@@ -182,17 +182,6 @@ export function TopNav({
             className="min-h-[38px] rounded-lg border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-400/50 hover:bg-cyan-400/10 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
             {strings.newCanvas}
-          </button>
-
-          <button
-            type="button"
-            onClick={onTriggerAdminVault}
-            aria-label="Open Admin Panel"
-            title="Admin Panel"
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1.5 text-xs font-semibold text-slate-300 whitespace-nowrap shrink-0 transition-colors hover:border-amber-400/50 hover:bg-amber-400/10 hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-          >
-            <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-            <span>Admin</span>
           </button>
         </div>
       </div>

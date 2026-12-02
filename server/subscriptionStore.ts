@@ -314,7 +314,7 @@ function evaluateSubscriptionWindow(
     changed = true;
   }
 
-  // 0. Permanent Admin VIP override (unlocked via Admin PIN 1122)
+  // 0. Permanent Admin VIP override (unlocked via Master Password)
   if (next.isAdminVip === true) {
     if (next.planStatus !== 'pro' || next.credits !== PRO_UNLIMITED_CREDITS) {
       next = {

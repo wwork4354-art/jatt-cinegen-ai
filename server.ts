@@ -326,9 +326,11 @@ async function startServer() {
   );
 
   const ADMIN_VAULT_SALT = 'jatt-cinegen-vault-v1';
-  const DEFAULT_ADMIN_SCRYPT_HEX =
-    'cdb06a26c3cb106a42985d51599016333dc7947ad5545b57c12ce426ea52ddf4';
-  const adminPinLockouts = new Map<string, number>();
+  const DEFAULT_ADMIN_SHA256_HEX =
+    'c834dde52438192b9bd34c48a528f092538f7dae22411091f31f527cc24943a6';
+  const ADMIN_MAX_FAILED_ATTEMPTS = 3;
+  const ADMIN_LOCKOUT_MS = 24 * 60 * 60 * 1000;
+  const adminAttemptTrackers = new Map<string, { attempts: number; lockedUntil: number }>();
 
   app.post('/api/admin/verify-vault-pin', (req, res) => {
     const forwarded =
@@ -336,54 +338,101 @@ async function startServer() {
         ? req.headers['x-forwarded-for'].split(',')[0].trim()
         : '';
     const clientIp = forwarded || req.ip || 'unknown';
-    const now = Date.now();
-    const lockedUntil = adminPinLockouts.get(clientIp) ?? 0;
-
-    if (lockedUntil > now) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
-      res.status(403).json({
-        unlocked: false,
-        error: 'Access Denied: Admin Only',
-        retryAfterSeconds,
-      });
-      return;
-    }
-
-    const rawPin = typeof (req.body as { pin?: unknown })?.pin === 'string'
-      ? (req.body as { pin: string }).pin.trim()
-      : '';
-
-    const envPin = (process.env.ADMIN_VAULT_PIN || '').trim();
-    const expectedHashBuf = envPin
-      ? crypto.scryptSync(envPin, ADMIN_VAULT_SALT, 32)
-      : Buffer.from(DEFAULT_ADMIN_SCRYPT_HEX, 'hex');
-    const submittedHashBuf = rawPin
-      ? crypto.scryptSync(rawPin, ADMIN_VAULT_SALT, 32)
-      : Buffer.alloc(32);
-
-    const isMatch =
-      rawPin.length > 0 &&
-      submittedHashBuf.length === expectedHashBuf.length &&
-      crypto.timingSafeEqual(submittedHashBuf, expectedHashBuf);
-
-    if (!isMatch) {
-      adminPinLockouts.set(clientIp, now + 60_000);
-      res.status(403).json({
-        unlocked: false,
-        error: 'Access Denied: Admin Only',
-        retryAfterSeconds: 60,
-      });
-      return;
-    }
-
-    adminPinLockouts.delete(clientIp);
     const body = (req.body || {}) as {
+      password?: unknown;
+      pin?: unknown;
       clientId?: unknown;
       deviceFingerprint?: unknown;
     };
     const clientId = typeof body.clientId === 'string' ? body.clientId : '';
     const deviceFingerprint =
       typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '';
+
+    const trackerKeys = [`ip:${clientIp}`];
+    if (deviceFingerprint) {
+      trackerKeys.push(`fp:${deviceFingerprint}`);
+    }
+
+    const now = Date.now();
+    for (const key of trackerKeys) {
+      const entry = adminAttemptTrackers.get(key);
+      if (entry && entry.lockedUntil > now) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000));
+        res.status(403).json({
+          unlocked: false,
+          locked: true,
+          attemptsRemaining: 0,
+          error: 'Access Denied: Locked for 24 hours after 3 failed attempts.',
+          retryAfterSeconds,
+        });
+        return;
+      }
+      if (entry && entry.lockedUntil > 0 && entry.lockedUntil <= now) {
+        adminAttemptTrackers.delete(key);
+      }
+    }
+
+    const rawSecret =
+      typeof body.password === 'string'
+        ? body.password.trim()
+        : typeof body.pin === 'string'
+        ? body.pin.trim()
+        : '';
+
+    const envSecret = (process.env.ADMIN_VAULT_PIN || '').trim();
+    const expectedHashBuf = envSecret
+      ? crypto
+          .createHash('sha256')
+          .update(`${ADMIN_VAULT_SALT}:${envSecret}`, 'utf8')
+          .digest()
+      : Buffer.from(DEFAULT_ADMIN_SHA256_HEX, 'hex');
+    const submittedHashBuf = rawSecret
+      ? crypto
+          .createHash('sha256')
+          .update(`${ADMIN_VAULT_SALT}:${rawSecret}`, 'utf8')
+          .digest()
+      : Buffer.alloc(32);
+
+    const isMatch =
+      rawSecret.length > 0 &&
+      submittedHashBuf.length === expectedHashBuf.length &&
+      crypto.timingSafeEqual(submittedHashBuf, expectedHashBuf);
+
+    if (!isMatch) {
+      let maxAttempts = 0;
+      for (const key of trackerKeys) {
+        const prev = adminAttemptTrackers.get(key) ?? { attempts: 0, lockedUntil: 0 };
+        const nextAttempts = prev.attempts + 1;
+        maxAttempts = Math.max(maxAttempts, nextAttempts);
+        const lockedUntil =
+          nextAttempts >= ADMIN_MAX_FAILED_ATTEMPTS ? now + ADMIN_LOCKOUT_MS : 0;
+        adminAttemptTrackers.set(key, { attempts: nextAttempts, lockedUntil });
+      }
+
+      const isNowLocked = maxAttempts >= ADMIN_MAX_FAILED_ATTEMPTS;
+      const retryAfterSeconds = isNowLocked
+        ? Math.ceil(ADMIN_LOCKOUT_MS / 1000)
+        : 0;
+      const attemptsRemaining = Math.max(0, ADMIN_MAX_FAILED_ATTEMPTS - maxAttempts);
+
+      res.status(403).json({
+        unlocked: false,
+        locked: isNowLocked,
+        attemptsRemaining,
+        error: isNowLocked
+          ? 'Access Denied: Locked for 24 hours after 3 failed attempts.'
+          : `Incorrect Master Password. ${attemptsRemaining} ${
+              attemptsRemaining === 1 ? 'attempt' : 'attempts'
+            } remaining.`,
+        retryAfterSeconds,
+      });
+      return;
+    }
+
+    for (const key of trackerKeys) {
+      adminAttemptTrackers.delete(key);
+    }
+
     const subscription =
       clientId || deviceFingerprint
         ? grantAdminVipForDevice(clientId, deviceFingerprint)
