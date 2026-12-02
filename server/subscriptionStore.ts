@@ -638,7 +638,11 @@ export function submitPaymentRequest(input: {
   }
 
   const paymentMethod: PaymentMethod =
-    input.paymentMethod === 'easypaisa' ? 'easypaisa' : 'jazzcash';
+    input.paymentMethod === 'easypaisa'
+      ? 'easypaisa'
+      : input.paymentMethod === 'nayapay'
+      ? 'nayapay'
+      : 'jazzcash';
 
   const senderPhone = normalizePakMobile(input.senderPhone || '');
   if (!isValidSenderPhone(senderPhone)) {
@@ -768,7 +772,7 @@ function generateRandomVoucherString(): string {
     }
     return out;
   };
-  return `JATT-${part(4)}-${part(4)}-${part(4)}`;
+  return `JATT-PRO-${part(4)}-${part(4)}`;
 }
 
 export function createAdminVoucher(note?: string): ActivationVoucherRecord {

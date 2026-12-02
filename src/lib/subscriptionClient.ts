@@ -312,13 +312,13 @@ export function getProRemainingStats(
     return {
       daysLeft: 0,
       hoursLeft,
-      label: `Pro Active: ${Math.max(1, hoursLeft)}h Left`,
+      label: `Pro Active: ${Math.max(1, hoursLeft)}h left`,
     };
   }
   return {
     daysLeft,
     hoursLeft,
-    label: `Pro Active: ${daysLeft} ${daysLeft === 1 ? 'Day' : 'Days'} Left`,
+    label: `Pro Active: ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'} left`,
   };
 }
 

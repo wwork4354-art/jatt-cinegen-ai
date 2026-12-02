@@ -127,6 +127,7 @@ interface PromptPanelProps {
   onVoiceReadbackChange: (enabled: boolean) => void;
   cooldownSeconds: number;
   isProActive: boolean;
+  proStatusLabel?: string;
   freeQuotaRemaining: number;
   freeQuotaTotal: number;
   isDayOne: boolean;
@@ -258,6 +259,7 @@ export function PromptPanel({
   onVoiceReadbackChange,
   cooldownSeconds,
   isProActive,
+  proStatusLabel,
   freeQuotaRemaining,
   freeQuotaTotal,
   isDayOne,
@@ -1667,7 +1669,7 @@ export function PromptPanel({
               </span>
               <span className="text-[11px] font-mono tabular-nums text-cyan-300/90">
                 {isProActive
-                  ? 'Pro Active · 5s/10s/15s Unlocked'
+                  ? proStatusLabel || 'Pro Active · 5s/10s/15s Unlocked'
                   : isDayOne
                   ? `Day 1 Bonus: ${freeQuotaRemaining}/${freeQuotaTotal} Free (5s)`
                   : `Daily Free: ${freeQuotaRemaining}/${freeQuotaTotal} Today (5s)`}

@@ -541,7 +541,12 @@ async function startServer() {
       clientId: body.clientId || '',
       deviceFingerprint: body.deviceFingerprint || '',
       payerName: body.payerName || '',
-      paymentMethod: body.paymentMethod === 'easypaisa' ? 'easypaisa' : 'jazzcash',
+      paymentMethod:
+        body.paymentMethod === 'easypaisa'
+          ? 'easypaisa'
+          : body.paymentMethod === 'nayapay'
+          ? 'nayapay'
+          : 'jazzcash',
       senderPhone: body.senderPhone || '',
       tid: body.tid || '',
       screenshotDataUrl: body.screenshotDataUrl ?? null,

@@ -65,18 +65,18 @@ export function ProPaymentModal({
   onProActivated,
   onRefreshStatus,
 }: ProPaymentModalProps) {
-  const [activeMode, setActiveMode] = useState<'submit-tid' | 'redeem-voucher'>('submit-tid');
   const [copiedNumber, setCopiedNumber] = useState(false);
 
   const [payerName, setPayerName] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('jazzcash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('easypaisa');
   const [senderPhone, setSenderPhone] = useState('');
   const [tid, setTid] = useState('');
   const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
 
   const [voucherCode, setVoucherCode] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRedeemingCode, setIsRedeemingCode] = useState(false);
+  const [isSubmittingTid, setIsSubmittingTid] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -138,7 +138,7 @@ export function ProPaymentModal({
 
   const handleSubmitPayment = async (e: FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmittingTid || isRedeemingCode) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -155,11 +155,11 @@ export function ProPaymentModal({
       return;
     }
     if (!isValidTid(cleanTid)) {
-      setErrorMsg('Please enter the exact 11-digit Transaction ID (TID) from JazzCash or EasyPaisa.');
+      setErrorMsg('Please enter the exact 11-digit Transaction ID (TID) from NayaPay, EasyPaisa, or JazzCash.');
       return;
     }
 
-    setIsSubmitting(true);
+    setIsSubmittingTid(true);
     try {
       const res = await fetch('/api/payments/submit', {
         method: 'POST',
@@ -200,28 +200,28 @@ export function ProPaymentModal({
       setTid('');
       setScreenshotPreview(null);
       setSuccessMsg(
-        'Payment TID submitted! Admin is verifying your Rs. 300 transfer. Click "Refresh Approval Status" or enter your voucher code once approved.'
+        'Payment TID submitted! Admin is verifying your Rs. 300 transfer. Click "Refresh Approval Status" or enter your 30-day activation code above once received.'
       );
     } catch {
       setErrorMsg('Network error submitting payment. Please try again.');
     } finally {
-      setIsSubmitting(false);
+      setIsSubmittingTid(false);
     }
   };
 
   const handleRedeemVoucher = async (e: FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isRedeemingCode || isSubmittingTid) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
     const cleanCode = normalizeVoucherCode(voucherCode);
     if (cleanCode.length < 8) {
-      setErrorMsg('Please enter your full 30-day activation voucher code (e.g., JATT-XXXX-XXXX-XXXX).');
+      setErrorMsg('Please enter your 30-day activation code (e.g., JATT-PRO-XXXX-XXXX).');
       return;
     }
 
-    setIsSubmitting(true);
+    setIsRedeemingCode(true);
     try {
       const res = await fetch('/api/vouchers/redeem', {
         method: 'POST',
@@ -242,20 +242,22 @@ export function ProPaymentModal({
       };
 
       if (!res.ok || !data.ok || !data.subscription) {
-        setErrorMsg(data.error || 'Invalid or already used voucher code.');
+        setErrorMsg(data.error || 'Invalid or already used 30-day activation code.');
         return;
       }
 
       setVoucherCode('');
-      setSuccessMsg('1-Month Pro Access (30 Days) activated!');
+      setSuccessMsg(
+        '1-Month Pro Access (30 Days) activated! Unlimited 15s videos, AI Lip-Sync, and HD/4K exports are now unlocked.'
+      );
       onProActivated(
         data.subscription.subscriptionStartDate,
         data.subscription.subscriptionExpiryDate
       );
     } catch {
-      setErrorMsg('Network error verifying voucher. Please try again.');
+      setErrorMsg('Network error verifying activation code. Please try again.');
     } finally {
-      setIsSubmitting(false);
+      setIsRedeemingCode(false);
     }
   };
 
@@ -270,17 +272,20 @@ export function ProPaymentModal({
     }
   };
 
+  const formatMethodLabel = (method: PaymentMethod) =>
+    method === 'easypaisa' ? 'EasyPaisa' : method === 'nayapay' ? 'NayaPay' : 'JazzCash';
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Buy 1-Month Pro Plan via JazzCash or EasyPaisa"
+      aria-label="Buy 1-Month Pro Plan via NayaPay, EasyPaisa, or JazzCash"
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl border border-amber-400/30 bg-[#0D1118] p-5 sm:p-6 shadow-2xl space-y-5"
+        className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl border border-amber-400/30 bg-[#0D1118] p-5 sm:p-6 shadow-2xl space-y-4"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
@@ -299,7 +304,7 @@ export function ProPaymentModal({
                   : 'Buy 1-Month Pro (Rs. 300)'}
               </h2>
               <p className="text-xs text-slate-400">
-                Unlimited 5s, 10s &amp; 15s Videos · {PRO_DURATION_DAYS} Days · JazzCash &amp; EasyPaisa
+                15s Videos · AI Lip-Sync · HD / 4K Export · {PRO_DURATION_DAYS} Days · NayaPay / EasyPaisa / JazzCash
               </p>
             </div>
           </div>
@@ -322,10 +327,10 @@ export function ProPaymentModal({
             <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
             <div className="space-y-0.5">
               <div className="font-bold text-white">
-                Your 1-Month Plan Has Expired — Renew for Rs. 300
+                Your 30-Day Pro Access Has Expired — Renew Rs. 300 Plan
               </div>
               <div className="text-rose-200/90">
-                Your 30-day Pro validity has ended and your device returned to the free daily 5-second video limit (2/day). Send Rs. 300 via JazzCash/EasyPaisa below or redeem a voucher to unlock unlimited 5s, 10s &amp; 15s videos for 30 days.
+                Your 1-month Pro validity has ended and your device returned to free 5-second limits. Send Rs. 300 via NayaPay / EasyPaisa / JazzCash or enter a new 30-day activation code below to unlock 15s videos, Lip-Sync &amp; HD export again.
               </div>
             </div>
           </div>
@@ -338,7 +343,7 @@ export function ProPaymentModal({
           >
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
             <div className="space-y-0.5">
-              <div className="font-bold text-white">10s &amp; 15s Videos Require Pro Plan</div>
+              <div className="font-bold text-white">10s, 15s Videos &amp; 4K Require Pro Plan</div>
               <div className="text-amber-100/90">{PRO_DURATION_LOCKED_MESSAGE}</div>
             </div>
           </div>
@@ -371,23 +376,41 @@ export function ProPaymentModal({
               </div>
             </div>
             <span className="font-mono text-[11px] font-semibold text-emerald-300 tabular-nums">
-              Unlimited Credits
+              All Pro Features Unlocked
             </span>
           </div>
         )}
 
-        {/* Package + Account Card */}
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200"
+          >
+            {errorMsg}
+          </div>
+        )}
+
+        {successMsg && (
+          <div
+            role="status"
+            className="rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-medium text-emerald-200"
+          >
+            {successMsg}
+          </div>
+        )}
+
+        {/* Section 1: NayaPay / EasyPaisa / JazzCash Payment Instructions */}
         <div className="rounded-xl border border-white/10 bg-[#07090E] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
             <div>
-              <div className="text-xs font-medium text-slate-400">Selected Package</div>
+              <div className="text-xs font-medium text-slate-400">1-Month Unlimited Pro Package</div>
               <div className="text-sm font-bold text-white">
-                1-Month Unlimited / Pro Access — <span className="text-amber-300 tabular-nums">Rs. {PRO_PRICE_PKR}</span> ({PRO_DURATION_DAYS} Days)
+                Pro Access — <span className="text-amber-300 tabular-nums">Rs. {PRO_PRICE_PKR}</span> ({PRO_DURATION_DAYS} Days)
               </div>
             </div>
             <div className="text-right">
               <div className="text-[11px] text-slate-400">Auto-Expiry</div>
-              <div className="text-xs font-semibold text-cyan-300 tabular-nums">Exact 30 Days</div>
+              <div className="text-xs font-semibold text-cyan-300 tabular-nums">30 Days Timer</div>
             </div>
           </div>
 
@@ -395,7 +418,7 @@ export function ProPaymentModal({
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
                 <Smartphone className="h-3.5 w-3.5" />
-                <span>JazzCash &amp; EasyPaisa Official Account Number</span>
+                <span>NayaPay / EasyPaisa / JazzCash Official Number</span>
               </div>
               <div className="font-mono text-lg font-bold tracking-wider text-white tabular-nums">
                 {JAZZCASH_EASYPAISA_NUMBER}
@@ -422,13 +445,48 @@ export function ProPaymentModal({
 
           <div className="space-y-1 text-xs leading-relaxed text-slate-300">
             <p className="font-medium text-amber-200">
-              Is number ({JAZZCASH_EASYPAISA_NUMBER}) par JazzCash ya EasyPaisa se Rs. 300 send karein aur neeche apna Transaction ID (TID) aur sender number darj karein.
+              Is number ({JAZZCASH_EASYPAISA_NUMBER}) par NayaPay, EasyPaisa ya JazzCash se Rs. 300 send karein. Payment ke baad apna 30-day activation code darj karein ya neeche TID submit karein.
             </p>
             <p className="text-[11px] text-slate-400">
-              Send Rs. 300 to {JAZZCASH_EASYPAISA_NUMBER} via JazzCash or EasyPaisa, then enter your 11-digit Transaction ID (TID) and sender mobile number below for 30-day activation.
+              Send Rs. 300 via NayaPay, EasyPaisa, or JazzCash to {JAZZCASH_EASYPAISA_NUMBER} to unlock 15s videos, AI Lip-Sync, and HD/4K exports for 30 days.
             </p>
           </div>
         </div>
+
+        {/* Section 2: Always-Visible 30-Day Activation Code Input Box */}
+        <form
+          onSubmit={handleRedeemVoucher}
+          className="rounded-xl border border-cyan-400/35 bg-cyan-500/[0.06] p-4 space-y-2.5"
+        >
+          <label
+            htmlFor="voucher-code-input"
+            className="flex items-center gap-2 text-xs font-bold text-cyan-200"
+          >
+            <KeyRound className="h-4 w-4 text-cyan-400 shrink-0" />
+            <span>Already Paid? Enter 30-Day Activation Code</span>
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="voucher-code-input"
+              type="text"
+              value={voucherCode}
+              onChange={(e) => setVoucherCode(normalizeVoucherCode(e.target.value))}
+              placeholder="JATT-PRO-XXXX-XXXX"
+              className="min-h-[42px] flex-1 rounded-xl border border-cyan-400/30 bg-[#07090E] px-3.5 py-2 text-sm font-mono uppercase tracking-wider text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={isRedeemingCode || isSubmittingTid || !voucherCode.trim()}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors shrink-0 disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>{isRedeemingCode ? 'Activating...' : 'Activate 30 Days Pro'}</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            One-time activation code unlocks all Pro features immediately with a 30-day countdown timer.
+          </p>
+        </form>
 
         {/* Pending / Latest Request Status */}
         {latestPayment && (
@@ -459,7 +517,7 @@ export function ProPaymentModal({
                     `Rejected · TID ${latestPayment.tid}`}
                 </div>
                 <div className="text-[11px] opacity-85 tabular-nums">
-                  {latestPayment.paymentMethod === 'easypaisa' ? 'EasyPaisa' : 'JazzCash'} · Rs. {latestPayment.amountPkr}
+                  {formatMethodLabel(latestPayment.paymentMethod)} · Rs. {latestPayment.amountPkr}
                   {latestPayment.adminNote ? ` · ${latestPayment.adminNote}` : ''}
                 </div>
               </div>
@@ -478,242 +536,181 @@ export function ProPaymentModal({
           </div>
         )}
 
-        {/* Mode Switcher Tabs */}
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#07090E] p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('submit-tid');
-              setErrorMsg(null);
-            }}
-            className={`min-h-[38px] rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-              activeMode === 'submit-tid'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Submit JazzCash / EasyPaisa TID
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveMode('redeem-voucher');
-              setErrorMsg(null);
-            }}
-            className={`min-h-[38px] rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-              activeMode === 'redeem-voucher'
-                ? 'bg-cyan-400 text-slate-950'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Redeem 30-Day Voucher Code
-          </button>
-        </div>
-
-        {errorMsg && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200"
-          >
-            {errorMsg}
+        {/* Section 3: Payment Receipt / TID Verification Submission */}
+        <form
+          onSubmit={handleSubmitPayment}
+          className="rounded-xl border border-white/10 bg-[#07090E] p-4 space-y-3.5"
+        >
+          <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
+            <span className="text-xs font-bold text-white">
+              Submit NayaPay / EasyPaisa / JazzCash TID for Verification
+            </span>
+            <span className="text-[11px] text-slate-400">Rs. {PRO_PRICE_PKR}</span>
           </div>
-        )}
 
-        {successMsg && (
-          <div
-            role="status"
-            className="rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-medium text-emerald-200"
-          >
-            {successMsg}
-          </div>
-        )}
-
-        {activeMode === 'submit-tid' ? (
-          <form onSubmit={handleSubmitPayment} className="space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label htmlFor="pay-name" className="block text-xs font-semibold text-slate-300">
-                  Your Name or Email
-                </label>
-                <input
-                  id="pay-name"
-                  type="text"
-                  required
-                  maxLength={120}
-                  value={payerName}
-                  onChange={(e) => setPayerName(e.target.value)}
-                  placeholder="Ali Raza or ali@email.com"
-                  className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#07090E] px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-slate-300">
-                  Payment Method
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('jazzcash')}
-                    className={`min-h-[40px] rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
-                      paymentMethod === 'jazzcash'
-                        ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
-                        : 'border-white/15 bg-[#07090E] text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    JazzCash
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('easypaisa')}
-                    className={`min-h-[40px] rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
-                      paymentMethod === 'easypaisa'
-                        ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                        : 'border-white/15 bg-[#07090E] text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    EasyPaisa
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label htmlFor="pay-phone" className="block text-xs font-semibold text-slate-300">
-                  Sender Mobile Number
-                </label>
-                <input
-                  id="pay-phone"
-                  type="tel"
-                  required
-                  value={senderPhone}
-                  onChange={(e) => setSenderPhone(normalizePakMobile(e.target.value))}
-                  placeholder="03XX1234567"
-                  className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#07090E] px-3 py-2 text-xs font-mono tabular-nums text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="pay-tid" className="block text-xs font-semibold text-slate-300">
-                  11-Digit Transaction ID (TID)
-                </label>
-                <input
-                  id="pay-tid"
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  maxLength={11}
-                  value={tid}
-                  onChange={(e) => setTid(normalizeTidInput(e.target.value))}
-                  placeholder="e.g. 09876543211"
-                  className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#07090E] px-3 py-2 text-xs font-mono tabular-nums text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Optional Screenshot Upload */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-300">
-                  Payment Screenshot (Optional)
-                </span>
-                {screenshotPreview && (
-                  <button
-                    type="button"
-                    onClick={() => setScreenshotPreview(null)}
-                    className="inline-flex items-center gap-1 text-[11px] text-rose-300 hover:text-rose-200"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>Remove</span>
-                  </button>
-                )}
-              </div>
-
-              <input
-                ref={screenshotInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                className="hidden"
-                onChange={handleScreenshotSelect}
-              />
-
-              {screenshotPreview ? (
-                <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-[#07090E] p-2.5">
-                  <img
-                    src={screenshotPreview}
-                    alt="Payment screenshot preview"
-                    className="h-16 w-16 rounded-lg object-cover border border-white/10"
-                  />
-                  <div className="flex-1 text-xs text-slate-300">
-                    <div className="font-semibold text-emerald-300">Screenshot attached</div>
-                    <div className="text-[11px] text-slate-400">
-                      Visible to Admin during TID verification
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => screenshotInputRef.current?.click()}
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/20 bg-[#07090E] px-3 py-2.5 text-xs font-medium text-slate-300 hover:border-amber-400/50 hover:text-amber-200 transition-colors"
-                >
-                  <ImagePlus className="h-4 w-4 text-amber-300" />
-                  <span>Upload JazzCash / EasyPaisa Receipt Screenshot (Optional)</span>
-                </button>
-              )}
-              {screenshotError && (
-                <p className="text-[11px] text-rose-300">{screenshotError}</p>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Verified 30-day activation</span>
-              </div>
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-300 transition-colors disabled:opacity-50"
-              >
-                <Crown className="h-4 w-4" />
-                <span>{isSubmitting ? 'Submitting...' : 'Submit TID for 30-Day Pro'}</span>
-              </button>
-            </div>
-          </form>
-        ) : (
-          <form onSubmit={handleRedeemVoucher} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label htmlFor="voucher-code-input" className="block text-xs font-semibold text-slate-300">
-                30-Day Activation Voucher Code
+              <label htmlFor="pay-name" className="block text-xs font-semibold text-slate-300">
+                Your Name or Email
               </label>
               <input
-                id="voucher-code-input"
+                id="pay-name"
                 type="text"
                 required
-                value={voucherCode}
-                onChange={(e) => setVoucherCode(normalizeVoucherCode(e.target.value))}
-                placeholder="JATT-XXXX-XXXX-XXXX"
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#07090E] px-3.5 py-2 text-sm font-mono uppercase tracking-wider text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                maxLength={120}
+                value={payerName}
+                onChange={(e) => setPayerName(e.target.value)}
+                placeholder="Ali Raza or ali@email.com"
+                className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#0D1118] px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
               />
-              <p className="text-[11px] text-slate-400">
-                Paste the 30-day activation voucher code sent by the Jatt CineGen AI owner after Rs. 300 verification.
-              </p>
             </div>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={isSubmitting || !voucherCode.trim()}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-cyan-400 px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors disabled:opacity-50"
-              >
-                <KeyRound className="h-4 w-4" />
-                <span>{isSubmitting ? 'Activating...' : 'Activate 30 Days Pro'}</span>
-              </button>
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-300">
+                Payment Method
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('nayapay')}
+                  className={`min-h-[40px] rounded-xl border px-2 py-2 text-[11px] font-bold transition-colors ${
+                    paymentMethod === 'nayapay'
+                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                      : 'border-white/15 bg-[#0D1118] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  NayaPay
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('easypaisa')}
+                  className={`min-h-[40px] rounded-xl border px-2 py-2 text-[11px] font-bold transition-colors ${
+                    paymentMethod === 'easypaisa'
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-white/15 bg-[#0D1118] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  EasyPaisa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('jazzcash')}
+                  className={`min-h-[40px] rounded-xl border px-2 py-2 text-[11px] font-bold transition-colors ${
+                    paymentMethod === 'jazzcash'
+                      ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                      : 'border-white/15 bg-[#0D1118] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  JazzCash
+                </button>
+              </div>
             </div>
-          </form>
-        )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label htmlFor="pay-phone" className="block text-xs font-semibold text-slate-300">
+                Sender Mobile Number
+              </label>
+              <input
+                id="pay-phone"
+                type="tel"
+                required
+                value={senderPhone}
+                onChange={(e) => setSenderPhone(normalizePakMobile(e.target.value))}
+                placeholder="03XX1234567"
+                className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#0D1118] px-3 py-2 text-xs font-mono tabular-nums text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="pay-tid" className="block text-xs font-semibold text-slate-300">
+                11-Digit Transaction ID (TID)
+              </label>
+              <input
+                id="pay-tid"
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={11}
+                value={tid}
+                onChange={(e) => setTid(normalizeTidInput(e.target.value))}
+                placeholder="e.g. 09876543211"
+                className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#0D1118] px-3 py-2 text-xs font-mono tabular-nums text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Optional Screenshot Upload */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-300">
+                Payment Screenshot (Optional)
+              </span>
+              {screenshotPreview && (
+                <button
+                  type="button"
+                  onClick={() => setScreenshotPreview(null)}
+                  className="inline-flex items-center gap-1 text-[11px] text-rose-300 hover:text-rose-200"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+
+            <input
+              ref={screenshotInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={handleScreenshotSelect}
+            />
+
+            {screenshotPreview ? (
+              <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-[#0D1118] p-2.5">
+                <img
+                  src={screenshotPreview}
+                  alt="Payment screenshot preview"
+                  className="h-16 w-16 rounded-lg object-cover border border-white/10"
+                />
+                <div className="flex-1 text-xs text-slate-300">
+                  <div className="font-semibold text-emerald-300">Screenshot attached</div>
+                  <div className="text-[11px] text-slate-400">
+                    Visible to Admin during TID verification
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => screenshotInputRef.current?.click()}
+                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/20 bg-[#0D1118] px-3 py-2 text-xs font-medium text-slate-300 hover:border-amber-400/50 hover:text-amber-200 transition-colors"
+              >
+                <ImagePlus className="h-4 w-4 text-amber-300" />
+                <span>Upload NayaPay / EasyPaisa / JazzCash Receipt Screenshot</span>
+              </button>
+            )}
+            {screenshotError && (
+              <p className="text-[11px] text-rose-300">{screenshotError}</p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Auto-locked after 30 days</span>
+            </div>
+            <button
+              type="submit"
+              disabled={isSubmittingTid || isRedeemingCode}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 transition-colors disabled:opacity-50"
+            >
+              <Crown className="h-4 w-4" />
+              <span>{isSubmittingTid ? 'Submitting...' : 'Submit TID for Verification'}</span>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

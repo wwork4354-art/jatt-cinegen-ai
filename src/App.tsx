@@ -47,6 +47,7 @@ import {
   consumeServerGenerationQuota,
   evaluateExpiryOnState,
   fetchServerSubscriptionStatus,
+  getProRemainingStats,
   isProCurrentlyActive,
   loadLocalSubscription,
   mergeServerSubscriptionState,
@@ -481,6 +482,7 @@ export default function App() {
       setSubscription(updatedWithPopup);
       saveLocalSubscription(updatedWithPopup);
       setDuration('5s');
+      setQuality((prev) => (prev === '4k' ? '1080p' : prev));
       void notifyServerSubscriptionExpired(
         updatedWithPopup.clientId,
         updatedWithPopup.deviceFingerprint
@@ -488,6 +490,10 @@ export default function App() {
       setPaymentModalReason('expired');
       setIsPaymentModalOpen(true);
       return true;
+    }
+    if (!isProCurrentlyActive(nextState)) {
+      setDuration('5s');
+      setQuality((prev) => (prev === '4k' ? '1080p' : prev));
     }
     if (
       nextState.planStatus !== current.planStatus ||
@@ -572,6 +578,7 @@ export default function App() {
           setSubscription(next);
           saveLocalSubscription(next);
           setDuration('5s');
+          setQuality((prev) => (prev === '4k' ? '1080p' : prev));
           if (needsPopup) {
             setPaymentModalReason('expired');
             setIsPaymentModalOpen(true);
@@ -581,6 +588,7 @@ export default function App() {
 
         if (!isProCurrentlyActive(next)) {
           setDuration('5s');
+          setQuality((prev) => (prev === '4k' ? '1080p' : prev));
         }
         subscriptionRef.current = next;
         setSubscription(next);
@@ -617,8 +625,14 @@ export default function App() {
 
   const openProDurationModal = useCallback(() => {
     setDuration('5s');
-    setErrorMessage(PRO_DURATION_LOCKED_MESSAGE);
-    setPaymentModalReason('pro-duration');
+    setQuality((prev) => (prev === '4k' ? '1080p' : prev));
+    const isExpired = subscriptionRef.current.planStatus === 'expired';
+    setErrorMessage(
+      isExpired
+        ? 'Your 1-Month Pro Plan has expired. Please renew for Rs. 300 to unlock 10s, 15s & 4K.'
+        : PRO_DURATION_LOCKED_MESSAGE
+    );
+    setPaymentModalReason(isExpired ? 'expired' : 'pro-duration');
     setIsPaymentModalOpen(true);
   }, []);
 
@@ -2443,6 +2457,11 @@ export default function App() {
                     onVoiceReadbackChange={setVoiceReadbackEnabled}
                     cooldownSeconds={cooldownSeconds}
                     isProActive={isAdminVip || isProCurrentlyActive(subscription)}
+                    proStatusLabel={
+                      isAdminVip
+                        ? '👑 Admin Unlimited'
+                        : getProRemainingStats(subscription).label
+                    }
                     freeQuotaRemaining={subscription.credits}
                     freeQuotaTotal={subscription.dailyFreeTotal}
                     isDayOne={subscription.isDayOne}

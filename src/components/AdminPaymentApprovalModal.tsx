@@ -150,6 +150,8 @@ export function AdminPaymentApprovalModal({
   const [searchQuery, setSearchQuery] = useState('');
   const [voucherNote, setVoucherNote] = useState('');
   const [isGeneratingVoucher, setIsGeneratingVoucher] = useState(false);
+  const [latestGeneratedVoucher, setLatestGeneratedVoucher] =
+    useState<ActivationVoucherRecord | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
   const [expandedScreenshot, setExpandedScreenshot] = useState<string | null>(null);
@@ -166,6 +168,7 @@ export function AdminPaymentApprovalModal({
       setActiveTab(initialTab);
       setKeysSavedNotice(null);
       setErrorMsg(null);
+      setLatestGeneratedVoucher(null);
     }
   }, [isOpen, initialTab]);
 
@@ -342,15 +345,22 @@ export function AdminPaymentApprovalModal({
         },
         body: JSON.stringify({ note: voucherNote.trim() || undefined }),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        voucher?: ActivationVoucherRecord;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
-        setErrorMsg(data.error || 'Could not generate voucher.');
+        setErrorMsg(data.error || 'Could not generate 30-day user code.');
         return;
+      }
+      if (data.voucher) {
+        setLatestGeneratedVoucher(data.voucher);
       }
       setVoucherNote('');
       await loadAdminData();
     } catch {
-      setErrorMsg('Network error generating voucher.');
+      setErrorMsg('Network error generating 30-day user code.');
     } finally {
       setIsGeneratingVoucher(false);
     }
@@ -527,7 +537,7 @@ export function AdminPaymentApprovalModal({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-white">
                   <Ticket className="h-4 w-4 text-cyan-400" />
-                  <span>Generate 30-Day Activation Voucher Code</span>
+                  <span>30-Day User Activation Code Generator (One-Time Use)</span>
                 </div>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {vouchers.filter((v) => v.status === 'active').length} unused
@@ -550,9 +560,39 @@ export function AdminPaymentApprovalModal({
                   className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors shrink-0 disabled:opacity-50"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>{isGeneratingVoucher ? 'Generating...' : 'Generate 30-Day Voucher'}</span>
+                  <span>{isGeneratingVoucher ? 'Generating...' : 'Generate 30-Day User Code'}</span>
                 </button>
               </div>
+
+              {latestGeneratedVoucher && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/45 bg-emerald-500/10 px-3.5 py-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-semibold text-emerald-300">
+                      New 30-Day Pro Code Ready (One-Time Use)
+                    </div>
+                    <div className="font-mono text-sm font-extrabold tracking-wider text-white tabular-nums">
+                      {latestGeneratedVoucher.code}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCode(latestGeneratedVoucher.code)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-300 transition-colors"
+                  >
+                    {copiedCode === latestGeneratedVoucher.code ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy Code</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               {vouchers.length > 0 && (
                 <div className="max-h-36 overflow-y-auto divide-y divide-white/[0.06] rounded-lg border border-white/[0.06] bg-[#0D1118]">
@@ -699,8 +739,12 @@ export function AdminPaymentApprovalModal({
                               TID: {req.tid}
                             </span>
                             <span className="text-[11px] font-semibold text-slate-300">
-                              {req.paymentMethod === 'easypaisa' ? 'EasyPaisa' : 'JazzCash'} · Rs.{' '}
-                              {req.amountPkr}
+                              {req.paymentMethod === 'easypaisa'
+                                ? 'EasyPaisa'
+                                : req.paymentMethod === 'nayapay'
+                                ? 'NayaPay'
+                                : 'JazzCash'}{' '}
+                              · Rs. {req.amountPkr}
                             </span>
                             <span
                               className={`text-[11px] font-bold ${
