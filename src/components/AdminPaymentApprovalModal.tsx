@@ -18,9 +18,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { isSafeMediaDataUrl, maskApiKey } from '../../shared/securityShield';
-import type {
-  ActivationVoucherRecord,
-  PaymentRequestRecord,
+import {
+  normalizeVoucherCode,
+  type ActivationVoucherRecord,
+  type PaymentRequestRecord,
 } from '../../shared/subscriptionTypes';
 import type { EngineVaultKeys } from '../types/studio';
 
@@ -103,9 +104,9 @@ const ADMIN_KEY_FIELDS: AdminKeyFieldMeta[] = [
   {
     key: 'groqKey',
     number: 10,
-    label: 'Groq Free API Key (Llama 3.3 & Whisper Voice)',
-    hint: 'VITE_GROQ_API_KEY',
-    placeholder: 'gsk_... (Groq Whisper & Llama 3.3 key)',
+    label: 'Grok (xAI) / Groq Free API Key (Grok · Llama 3.3 · Whisper)',
+    hint: 'xai-... or gsk_...',
+    placeholder: 'xai-... (Grok xAI) or gsk_... (Groq Whisper & Llama)',
   },
   {
     key: 'openRouterKey',
@@ -149,6 +150,7 @@ export function AdminPaymentApprovalModal({
   const [filterStatus, setFilterStatus] = useState<'pending' | 'approved' | 'all'>('pending');
   const [searchQuery, setSearchQuery] = useState('');
   const [voucherNote, setVoucherNote] = useState('');
+  const [customCodeInput, setCustomCodeInput] = useState('');
   const [isGeneratingVoucher, setIsGeneratingVoucher] = useState(false);
   const [latestGeneratedVoucher, setLatestGeneratedVoucher] =
     useState<ActivationVoucherRecord | null>(null);
@@ -169,6 +171,7 @@ export function AdminPaymentApprovalModal({
       setKeysSavedNotice(null);
       setErrorMsg(null);
       setLatestGeneratedVoucher(null);
+      setCustomCodeInput('');
     }
   }, [isOpen, initialTab]);
 
@@ -332,8 +335,14 @@ export function AdminPaymentApprovalModal({
     }
   };
 
-  const handleGenerateVoucher = async () => {
+  const handleGenerateVoucher = async (useCustomCode = false) => {
     if (isGeneratingVoucher) return;
+    const cleanCustom = useCustomCode ? normalizeVoucherCode(customCodeInput) : '';
+    if (useCustomCode && cleanCustom.length < 4) {
+      setErrorMsg('Custom code must be at least 4 characters (e.g., ALI-30D).');
+      return;
+    }
+
     setIsGeneratingVoucher(true);
     setErrorMsg(null);
     try {
@@ -343,7 +352,10 @@ export function AdminPaymentApprovalModal({
           Authorization: `Bearer ${adminToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ note: voucherNote.trim() || undefined }),
+        body: JSON.stringify({
+          note: voucherNote.trim() || undefined,
+          customCode: useCustomCode ? cleanCustom : undefined,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -356,6 +368,9 @@ export function AdminPaymentApprovalModal({
       }
       if (data.voucher) {
         setLatestGeneratedVoucher(data.voucher);
+      }
+      if (useCustomCode) {
+        setCustomCodeInput('');
       }
       setVoucherNote('');
       await loadAdminData();
@@ -555,12 +570,32 @@ export function AdminPaymentApprovalModal({
                 />
                 <button
                   type="button"
-                  onClick={handleGenerateVoucher}
+                  onClick={() => void handleGenerateVoucher(false)}
                   disabled={isGeneratingVoucher}
                   className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors shrink-0 disabled:opacity-50"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   <span>{isGeneratingVoucher ? 'Generating...' : 'Generate 30-Day User Code'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 border-t border-white/[0.06] pt-2.5">
+                <input
+                  type="text"
+                  value={customCodeInput}
+                  onChange={(e) => setCustomCodeInput(normalizeVoucherCode(e.target.value))}
+                  placeholder="Optional custom code (e.g., ALI-30D)"
+                  maxLength={24}
+                  className="min-h-[40px] flex-1 rounded-xl border border-amber-400/25 bg-[#0D1118] px-3 py-2 text-xs font-mono uppercase tracking-wider text-white placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateVoucher(true)}
+                  disabled={isGeneratingVoucher || customCodeInput.trim().length < 4}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 transition-colors shrink-0 disabled:opacity-50"
+                >
+                  <Ticket className="h-3.5 w-3.5" />
+                  <span>Create Custom Code</span>
                 </button>
               </div>
 
@@ -608,10 +643,14 @@ export function AdminPaymentApprovalModal({
                           </span>
                           <span
                             className={`text-[11px] font-semibold ${
-                              v.status === 'active' ? 'text-emerald-300' : 'text-slate-500'
+                              v.status === 'active' ? 'text-emerald-300' : 'text-amber-300/90'
                             }`}
                           >
-                            {v.status === 'active' ? 'Ready to Send' : 'Redeemed'}
+                            {v.status === 'active'
+                              ? 'Ready (1 Device)'
+                              : v.lockedDeviceId || v.redeemedByDeviceFingerprint
+                              ? `Locked to Device (${(v.lockedDeviceId || v.redeemedByDeviceFingerprint || '').slice(0, 12)}…)`
+                              : 'Redeemed'}
                           </span>
                         </div>
                         {v.note && (

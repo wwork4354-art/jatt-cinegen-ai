@@ -224,3 +224,14 @@ export async function getPersistentDeviceFingerprint(): Promise<string> {
   await writeIndexedDbFingerprint(resolved);
   return resolved;
 }
+
+/**
+ * Generates a unique, device-bound ID combining the browser/hardware fingerprint
+ * and persistent local client ID for strict "1 Code = 1 Device Only" binding.
+ */
+export async function getCombinedDeviceId(persistentLocalId: string): Promise<string> {
+  const fp = await getPersistentDeviceFingerprint();
+  const cleanLocal = (persistentLocalId || '').trim() || 'anon';
+  const digest = await sha256Hex(`${fp}::${cleanLocal}`);
+  return `lock_${digest}`;
+}

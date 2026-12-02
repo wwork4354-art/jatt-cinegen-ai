@@ -31,6 +31,11 @@ import {
 } from '../../shared/subscriptionTypes';
 import { compressImageDataUrl } from '../lib/payloadCompressor';
 import {
+  getCombinedDeviceId,
+  getPersistentDeviceFingerprint,
+} from '../lib/deviceFingerprint';
+import {
+  getOrCreateClientId,
   getProRemainingStats,
   isProCurrentlyActive,
   type LatestPaymentSummary,
@@ -216,24 +221,31 @@ export function ProPaymentModal({
     setSuccessMsg(null);
 
     const cleanCode = normalizeVoucherCode(voucherCode);
-    if (cleanCode.length < 8) {
-      setErrorMsg('Please enter your 30-day activation code (e.g., JATT-PRO-XXXX-XXXX).');
+    if (cleanCode.length < 4) {
+      setErrorMsg('Please enter your 30-day activation code (e.g., JATT-PRO-XXXX-XXXX or ALI-30D).');
       return;
     }
 
     setIsRedeemingCode(true);
     try {
+      const localClientId = subscription.clientId || getOrCreateClientId();
+      const deviceFp = await getPersistentDeviceFingerprint();
+      const boundDeviceId = await getCombinedDeviceId(localClientId);
+
       const res = await fetch('/api/vouchers/redeem', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           code: cleanCode,
-          clientId: subscription.clientId,
-          deviceFingerprint: subscription.deviceFingerprint,
+          clientId: localClientId,
+          deviceFingerprint: deviceFp,
+          boundDeviceId,
         }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
+        alreadyLockedSameDevice?: boolean;
+        lockedToOtherDevice?: boolean;
         error?: string;
         subscription?: {
           subscriptionStartDate: number;
@@ -248,7 +260,9 @@ export function ProPaymentModal({
 
       setVoucherCode('');
       setSuccessMsg(
-        '1-Month Pro Access (30 Days) activated! Unlimited 15s videos, AI Lip-Sync, and HD/4K exports are now unlocked.'
+        data.alreadyLockedSameDevice
+          ? 'Your 30-day Pro plan is already locked and active on this device!'
+          : '1-Month Pro Access (30 Days) activated and bound exclusively to this device!'
       );
       onProActivated(
         data.subscription.subscriptionStartDate,
@@ -471,7 +485,7 @@ export function ProPaymentModal({
               type="text"
               value={voucherCode}
               onChange={(e) => setVoucherCode(normalizeVoucherCode(e.target.value))}
-              placeholder="JATT-PRO-XXXX-XXXX"
+              placeholder="JATT-PRO-XXXX-XXXX or ALI-30D"
               className="min-h-[42px] flex-1 rounded-xl border border-cyan-400/30 bg-[#07090E] px-3.5 py-2 text-sm font-mono uppercase tracking-wider text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
             />
             <button

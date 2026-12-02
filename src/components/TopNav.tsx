@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Crown, ShieldCheck } from 'lucide-react';
+import { Crown } from 'lucide-react';
 import type { UIStrings } from '../lib/i18n';
 import {
   getProRemainingStats,
@@ -37,18 +37,16 @@ export function TopNav({
   strings,
   developerAvatarUrl,
 }: TopNavProps) {
-  const logoTapsRef = useRef<number[]>([]);
+  const logoLastTapRef = useRef<number>(0);
 
   const handleLogoTap = () => {
     const now = Date.now();
-    const recent = logoTapsRef.current.filter((t) => now - t < 3000);
-    recent.push(now);
-    if (recent.length >= 5) {
-      logoTapsRef.current = [];
+    if (logoLastTapRef.current > 0 && now - logoLastTapRef.current < 450) {
+      logoLastTapRef.current = 0;
       onTriggerAdminVault();
       return;
     }
-    logoTapsRef.current = recent;
+    logoLastTapRef.current = now;
     onSelectTab('text-to-video');
   };
 
@@ -122,26 +120,26 @@ export function TopNav({
           })}
         </nav>
 
-        {/* Zone 3: Pro Subscription CTA / Live Countdown + New Canvas (API Keys button stays hidden unless Admin unlocked) */}
+        {/* Zone 3: Persistent Admin Panel CTA (visible ONLY when Admin unlocked) / Pro CTA + New Canvas */}
         <div className="flex items-center gap-2 shrink-0">
-          {isAdminUnlocked && (
+          {isAdminUnlocked ? (
             <button
               type="button"
               onClick={onOpenAdminApprovals}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 whitespace-nowrap shrink-0 hover:bg-cyan-400/25 transition-colors"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.35)] hover:brightness-105 transition-all"
+              title="Admin Unlimited VIP Active — Click to open Admin Panel (11 API Keys, 30-Day Codes & TID Approvals)"
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Admin Approvals</span>
+              <span>👑 Admin Panel</span>
             </button>
-          )}
-
-          {isAdminVip ? (
-            <span
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.35)]"
-              title="Permanent Admin VIP: Unlimited 10s/15s Videos, 4K Ultra HD & Zero Daily Limits"
+          ) : isAdminVip ? (
+            <button
+              type="button"
+              onClick={onOpenAdminApprovals}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.35)] hover:brightness-105 transition-all"
+              title="Permanent Admin VIP — Click to open Admin Panel"
             >
-              <span>👑 Admin Unlimited</span>
-            </span>
+              <span>👑 Admin Panel</span>
+            </button>
           ) : isProActive ? (
             <button
               type="button"

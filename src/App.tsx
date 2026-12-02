@@ -53,9 +53,12 @@ import {
   mergeServerSubscriptionState,
   notifyServerSubscriptionExpired,
   readAdminUnlockedFlag,
+  readStoredAdminToken,
   saveLocalSubscription,
   writeAdminUnlockedFlag,
+  writeStoredAdminToken,
   type LatestPaymentSummary,
+  type ServerSubscriptionPayload,
 } from './lib/subscriptionClient';
 import { getPersistentDeviceFingerprint } from './lib/deviceFingerprint';
 import {
@@ -223,11 +226,15 @@ export default function App() {
   });
   const [isEngineVaultOpen, setIsEngineVaultOpen] = useState(false);
   const [isAdminVaultPromptOpen, setIsAdminVaultPromptOpen] = useState(false);
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
-  const [isAdminVip, setIsAdminVip] = useState<boolean>(() => readAdminUnlockedFlag());
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(() => readStoredAdminToken());
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() =>
+    Boolean(readAdminUnlockedFlag() && readStoredAdminToken())
+  );
+  const [isAdminVip, setIsAdminVip] = useState<boolean>(() =>
+    Boolean(readAdminUnlockedFlag() && readStoredAdminToken())
+  );
   const [isAdminApprovalOpen, setIsAdminApprovalOpen] = useState(false);
-  const [adminPanelTab, setAdminPanelTab] = useState<AdminPanelTab>('payments');
+  const [adminPanelTab, setAdminPanelTab] = useState<AdminPanelTab>('api-keys');
   const [subscription, setSubscription] = useState<UserSubscriptionState>(() =>
     loadLocalSubscription()
   );
@@ -525,22 +532,22 @@ export default function App() {
         const now = Date.now();
         let next = mergeServerSubscriptionState(baseWithFp, rs);
 
-        if (rs.isAdminVip === true) {
-          writeAdminUnlockedFlag(true);
-          setIsAdminVip(true);
-          next = {
-            ...next,
-            isAdminVip: true,
-            planStatus: 'pro',
-            credits: PRO_UNLIMITED_CREDITS,
-          };
-          subscriptionRef.current = next;
-          setSubscription(next);
-          saveLocalSubscription(next);
-          return;
-        }
-
-        if (readAdminUnlockedFlag()) {
+        if (rs.isAdminVip === true || readStoredAdminToken()) {
+          if (rs.isAdminVip === true) {
+            writeAdminUnlockedFlag(true);
+            setIsAdminVip(true);
+            next = {
+              ...next,
+              isAdminVip: true,
+              planStatus: 'pro',
+              credits: PRO_UNLIMITED_CREDITS,
+            };
+            subscriptionRef.current = next;
+            setSubscription(next);
+            saveLocalSubscription(next);
+            return;
+          }
+        } else if (readAdminUnlockedFlag()) {
           writeAdminUnlockedFlag(false);
           setIsAdminVip(false);
         }
@@ -597,6 +604,60 @@ export default function App() {
     } catch {
       // Offline or static mode: rely cleanly on localStorage state
     }
+  }, []);
+
+  useEffect(() => {
+    const savedToken = readStoredAdminToken();
+    if (!savedToken) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const fp = await getPersistentDeviceFingerprint();
+        const res = await fetch(
+          `/api/admin/session?clientId=${encodeURIComponent(
+            subscriptionRef.current.clientId
+          )}&deviceFingerprint=${encodeURIComponent(fp)}`,
+          {
+            headers: { Authorization: `Bearer ${savedToken}` },
+          }
+        );
+        if (cancelled) return;
+        if (res.status === 401) {
+          writeStoredAdminToken(null);
+          writeAdminUnlockedFlag(false);
+          setAdminToken(null);
+          setIsAdminUnlocked(false);
+          setIsAdminVip(false);
+          return;
+        }
+        if (res.ok) {
+          const data = (await res.json()) as {
+            valid?: boolean;
+            subscription?: ServerSubscriptionPayload;
+          };
+          if (data.valid) {
+            writeAdminUnlockedFlag(true);
+            setIsAdminUnlocked(true);
+            setIsAdminVip(true);
+            setAdminToken(savedToken);
+            if (data.subscription) {
+              const merged = mergeServerSubscriptionState(subscriptionRef.current, {
+                ...data.subscription,
+                isAdminVip: true,
+              });
+              subscriptionRef.current = merged;
+              setSubscription(merged);
+              saveLocalSubscription(merged);
+            }
+          }
+        }
+      } catch {
+        // Offline tolerance if server unreachable transiently
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -718,16 +779,20 @@ export default function App() {
   }, [isAdminUnlocked, adminToken]);
 
   const lockAndHideAdminVault = useCallback(() => {
-    if (adminToken) {
+    const tok = adminToken || readStoredAdminToken();
+    if (tok) {
       void fetch('/api/admin/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: { Authorization: `Bearer ${tok}` },
       }).catch(() => {});
     }
+    writeStoredAdminToken(null);
+    writeAdminUnlockedFlag(false);
     setIsEngineVaultOpen(false);
     setIsAdminVaultPromptOpen(false);
     setIsAdminApprovalOpen(false);
     setIsAdminUnlocked(false);
+    setIsAdminVip(false);
     setAdminToken(null);
   }, [adminToken]);
 
@@ -2240,7 +2305,7 @@ export default function App() {
         }}
         onOpenAdminApprovals={() => {
           if (isAdminUnlocked && adminToken) {
-            setAdminPanelTab('payments');
+            setAdminPanelTab('api-keys');
             setIsAdminApprovalOpen(true);
           } else {
             triggerAdminVault();
@@ -2579,6 +2644,7 @@ export default function App() {
           setIsAdminVaultPromptOpen(false);
           setIsAdminUnlocked(true);
           if (issuedToken) {
+            writeStoredAdminToken(issuedToken);
             setAdminToken(issuedToken);
           }
           if (unlockedSub) {

@@ -6,6 +6,7 @@ import {
   sanitizeUserText,
 } from '../shared/securityShield.ts';
 import {
+  CODE_LOCKED_OTHER_DEVICE_MESSAGE,
   DAILY_FREE_CREDITS,
   DAILY_LIMIT_REACHED_MESSAGE,
   DAY_1_FREE_CREDITS,
@@ -78,6 +79,8 @@ interface PersistedStoreData {
   clientToDeviceMap?: Record<string, string>;
   adminEngineKeys?: StoredEngineKeys;
   customBackendUrl?: string;
+  adminTokenSecret?: string;
+  revokedAdminTokenIds?: string[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -110,6 +113,11 @@ function ensureStoreLoaded(): PersistedStoreData {
         },
         customBackendUrl:
           typeof parsed.customBackendUrl === 'string' ? parsed.customBackendUrl : '',
+        adminTokenSecret:
+          typeof parsed.adminTokenSecret === 'string' ? parsed.adminTokenSecret : undefined,
+        revokedAdminTokenIds: Array.isArray(parsed.revokedAdminTokenIds)
+          ? parsed.revokedAdminTokenIds.filter((x): x is string => typeof x === 'string')
+          : [],
       };
       return storeCache;
     }
@@ -123,6 +131,7 @@ function ensureStoreLoaded(): PersistedStoreData {
     clientToDeviceMap: {},
     adminEngineKeys: { ...EMPTY_ENGINE_KEYS },
     customBackendUrl: '',
+    revokedAdminTokenIds: [],
   };
   return storeCache;
 }
@@ -174,18 +183,114 @@ async function syncRecordToSupabase(
   }
 }
 
-// ---- Admin Session Tokens (in-memory, 2-hour TTL) ----
-const ADMIN_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
-const activeAdminSessions = new Map<string, number>();
+async function fetchVoucherFromSupabase(code: string): Promise<ActivationVoucherRecord | null> {
+  const supabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceKey) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/jatt_vouchers?code=eq.${encodeURIComponent(code)}&select=*&limit=1`,
+      {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{
+      code?: string;
+      duration_days?: number;
+      amount_pkr?: number;
+      status?: string;
+      created_at?: number;
+      redeemed_at?: number | null;
+      redeemed_by_client_id?: string | null;
+      redeemed_by_device_fingerprint?: string | null;
+      locked_device_id?: string | null;
+      note?: string | null;
+    }>;
+    const row = rows?.[0];
+    if (!row || !row.code) return null;
+    return {
+      code: normalizeVoucherCode(row.code),
+      durationDays: Number(row.duration_days) || PRO_DURATION_DAYS,
+      amountPkr: Number(row.amount_pkr) || PRO_PRICE_PKR,
+      createdAt: Number(row.created_at) || Date.now(),
+      redeemedAt: typeof row.redeemed_at === 'number' ? row.redeemed_at : null,
+      redeemedByClientId: row.redeemed_by_client_id ?? null,
+      redeemedByDeviceFingerprint: row.redeemed_by_device_fingerprint ?? null,
+      lockedDeviceId: row.locked_device_id ?? null,
+      status: row.status === 'redeemed' ? 'redeemed' : 'active',
+      note: row.note ?? undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ---- Persistent HMAC-Signed Admin Session Tokens (30-day TTL, revocable) ----
+const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function getOrCreateAdminTokenSecret(): string {
+  const envSecret = (process.env.ADMIN_SESSION_SECRET || '').trim();
+  if (envSecret.length >= 32) return envSecret;
+
+  const store = ensureStoreLoaded();
+  if (!store.adminTokenSecret || store.adminTokenSecret.length < 32) {
+    store.adminTokenSecret = crypto.randomBytes(32).toString('hex');
+    persistStore();
+  }
+  return store.adminTokenSecret;
+}
+
+function parseSignedAdminToken(token: string): { jti: string; exp: number } | null {
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+
+  const secret = getOrCreateAdminTokenSecret();
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(payloadB64)
+    .digest('base64url');
+
+  const a = Buffer.from(sigB64);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as { jti?: unknown; exp?: unknown };
+    if (typeof parsed.jti !== 'string' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    return { jti: parsed.jti, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
 
 export function issueAdminSessionToken(): string {
   const now = Date.now();
-  for (const [tok, exp] of activeAdminSessions.entries()) {
-    if (exp <= now) activeAdminSessions.delete(tok);
-  }
-  const token = crypto.randomBytes(32).toString('hex');
-  activeAdminSessions.set(token, now + ADMIN_SESSION_TTL_MS);
-  return token;
+  const jti = crypto.randomBytes(16).toString('hex');
+  const exp = now + ADMIN_SESSION_TTL_MS;
+  const payloadB64 = Buffer.from(JSON.stringify({ jti, exp }), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', getOrCreateAdminTokenSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sigB64}`;
 }
 
 export function verifyAdminSessionToken(authHeader: string | undefined): boolean {
@@ -193,32 +298,54 @@ export function verifyAdminSessionToken(authHeader: string | undefined): boolean
   const candidate = authHeader.slice(7).trim();
   if (!candidate || candidate.length < 32) return false;
 
-  const now = Date.now();
-  for (const [storedToken, expiresAt] of activeAdminSessions.entries()) {
-    if (expiresAt <= now) {
-      activeAdminSessions.delete(storedToken);
-      continue;
-    }
-    const a = Buffer.from(candidate);
-    const b = Buffer.from(storedToken);
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      return true;
-    }
+  const claims = parseSignedAdminToken(candidate);
+  if (!claims) return false;
+  if (Date.now() > claims.exp) return false;
+
+  const store = ensureStoreLoaded();
+  if (store.revokedAdminTokenIds?.includes(claims.jti)) {
+    return false;
   }
-  return false;
+  return true;
 }
 
 export function revokeAdminSessionToken(authHeader: string | undefined): void {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return;
   const candidate = authHeader.slice(7).trim();
-  if (candidate) {
-    activeAdminSessions.delete(candidate);
+  if (!candidate) return;
+  const claims = parseSignedAdminToken(candidate);
+  if (!claims) return;
+
+  const store = ensureStoreLoaded();
+  if (!store.revokedAdminTokenIds) {
+    store.revokedAdminTokenIds = [];
+  }
+  if (!store.revokedAdminTokenIds.includes(claims.jti)) {
+    store.revokedAdminTokenIds.unshift(claims.jti);
+    if (store.revokedAdminTokenIds.length > 200) {
+      store.revokedAdminTokenIds = store.revokedAdminTokenIds.slice(0, 200);
+    }
+    persistStore();
   }
 }
 
 function sanitizeClientId(raw: string): string {
   const clean = (raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
   return clean;
+}
+
+function buildCombinedDeviceLockId(
+  deviceFingerprint: string,
+  clientId: string
+): string {
+  const fpPart = (deviceFingerprint || '').trim() || 'no_fp';
+  const clientPart = (clientId || '').trim() || 'anon';
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${fpPart}::${clientPart}`)
+    .digest('hex')
+    .slice(0, 40);
+  return `lock_${digest}`;
 }
 
 function resolveCanonicalKey(
@@ -775,11 +902,38 @@ function generateRandomVoucherString(): string {
   return `JATT-PRO-${part(4)}-${part(4)}`;
 }
 
-export function createAdminVoucher(note?: string): ActivationVoucherRecord {
+export function createAdminVoucher(
+  note?: string,
+  customCodeRaw?: string
+): {
+  ok: boolean;
+  voucher?: ActivationVoucherRecord;
+  error?: string;
+} {
   const store = ensureStoreLoaded();
-  let code = generateRandomVoucherString();
-  while (store.vouchers.some((v) => v.code === code)) {
+  let code: string;
+
+  const trimmedCustom = (customCodeRaw || '').trim();
+  if (trimmedCustom) {
+    const cleanCustom = normalizeVoucherCode(trimmedCustom);
+    if (cleanCustom.length < 4 || cleanCustom.length > 24 || !/[A-Z0-9]/.test(cleanCustom)) {
+      return {
+        ok: false,
+        error: 'Custom code must be 4–24 characters using letters, numbers, or hyphens (e.g., ALI-30D).',
+      };
+    }
+    if (store.vouchers.some((v) => v.code === cleanCustom)) {
+      return {
+        ok: false,
+        error: `Code "${cleanCustom}" already exists. Choose a different custom 30-day code.`,
+      };
+    }
+    code = cleanCustom;
+  } else {
     code = generateRandomVoucherString();
+    while (store.vouchers.some((v) => v.code === code)) {
+      code = generateRandomVoucherString();
+    }
   }
 
   const voucher: ActivationVoucherRecord = {
@@ -790,6 +944,7 @@ export function createAdminVoucher(note?: string): ActivationVoucherRecord {
     redeemedAt: null,
     redeemedByClientId: null,
     redeemedByDeviceFingerprint: null,
+    lockedDeviceId: null,
     status: 'active',
     note: note ? sanitizeUserText(note).trim().slice(0, 100) : undefined,
   };
@@ -808,12 +963,13 @@ export function createAdminVoucher(note?: string): ActivationVoucherRecord {
       amount_pkr: voucher.amountPkr,
       status: voucher.status,
       created_at: voucher.createdAt,
+      locked_device_id: null,
       note: voucher.note ?? null,
     },
     'code'
   );
 
-  return voucher;
+  return { ok: true, voucher };
 }
 
 export function approvePaymentRequest(
@@ -843,11 +999,16 @@ export function approvePaymentRequest(
   }
 
   const subscription = activateProForClient(existing.clientId, existing.deviceFingerprint);
-  const voucher = createAdminVoucher(`Approved TID ${existing.tid}`);
+  const createdVoucherRes = createAdminVoucher(`Approved TID ${existing.tid}`);
+  const voucher = createdVoucherRes.voucher!;
   voucher.status = 'redeemed';
   voucher.redeemedAt = Date.now();
   voucher.redeemedByClientId = existing.clientId;
   voucher.redeemedByDeviceFingerprint = existing.deviceFingerprint || null;
+  voucher.lockedDeviceId = buildCombinedDeviceLockId(
+    existing.deviceFingerprint || existing.clientId,
+    existing.clientId
+  );
 
   const updated: PaymentRequestRecord = {
     ...existing,
@@ -910,41 +1071,95 @@ export function rejectPaymentRequest(
   return { ok: true, payment: updated };
 }
 
+export interface RedeemVoucherResult {
+  ok: boolean;
+  subscription?: ServerClientSubscription;
+  alreadyLockedSameDevice?: boolean;
+  lockedToOtherDevice?: boolean;
+  error?: string;
+}
+
 export function redeemVoucherCode(
   codeRaw: string,
   clientIdRaw: string,
-  deviceFingerprintRaw?: string
-): {
-  ok: boolean;
-  subscription?: ServerClientSubscription;
-  error?: string;
-} {
+  deviceFingerprintRaw?: string,
+  clientBoundDeviceIdRaw?: string
+): RedeemVoucherResult {
   const code = normalizeVoucherCode(codeRaw);
   const { clientId, deviceFingerprint } = resolveCanonicalKey(
     clientIdRaw,
     deviceFingerprintRaw
   );
-  if (!code || code.length < 8) {
+  if (!code || code.length < 4) {
     return { ok: false, error: 'Please enter a valid activation voucher code.' };
   }
-  if (!clientId) {
-    return { ok: false, error: 'Missing device session identifier.' };
+  if (!clientId || clientId === 'anonymous') {
+    return { ok: false, error: 'Missing persistent device session identifier.' };
   }
+
+  const cleanDeviceFp = sanitizeDeviceFingerprint(deviceFingerprintRaw || '') || deviceFingerprint;
+  const serverCombinedLockId = buildCombinedDeviceLockId(cleanDeviceFp, clientId);
+  const clientProvidedLock =
+    typeof clientBoundDeviceIdRaw === 'string' && /^lock_[a-fA-F0-9]{16,64}$/.test(clientBoundDeviceIdRaw.trim())
+      ? clientBoundDeviceIdRaw.trim()
+      : serverCombinedLockId;
 
   const store = ensureStoreLoaded();
   const voucher = store.vouchers.find((v) => v.code === code);
   if (!voucher) {
     return { ok: false, error: 'Invalid activation voucher code.' };
   }
+
   if (voucher.status === 'redeemed') {
-    return { ok: false, error: 'This activation voucher code has already been redeemed.' };
+    const boundLockId =
+      voucher.lockedDeviceId ||
+      buildCombinedDeviceLockId(
+        voucher.redeemedByDeviceFingerprint || voucher.redeemedByClientId || '',
+        voucher.redeemedByClientId || ''
+      );
+
+    const sameCombinedLock =
+      boundLockId === serverCombinedLockId || boundLockId === clientProvidedLock;
+    const sameExactClientAndDevice =
+      Boolean(voucher.redeemedByClientId && voucher.redeemedByClientId === clientId) &&
+      Boolean(voucher.redeemedByDeviceFingerprint && voucher.redeemedByDeviceFingerprint === cleanDeviceFp);
+
+    if (!sameCombinedLock && !sameExactClientAndDevice) {
+      return {
+        ok: false,
+        lockedToOtherDevice: true,
+        error: CODE_LOCKED_OTHER_DEVICE_MESSAGE,
+      };
+    }
+
+    // Same device re-entering its own code within 30 days: keep active without extending expiry
+    const currentSub = getOrEvaluateClientSubscription(clientId, cleanDeviceFp);
+    const now = Date.now();
+    if (
+      currentSub.planStatus === 'pro' &&
+      typeof currentSub.subscriptionExpiryDate === 'number' &&
+      now <= currentSub.subscriptionExpiryDate
+    ) {
+      return {
+        ok: true,
+        alreadyLockedSameDevice: true,
+        subscription: currentSub,
+      };
+    }
+
+    return {
+      ok: false,
+      error:
+        'This 30-day activation code has already been redeemed and expired on this device. Please purchase a new Rs. 300 plan.',
+    };
   }
 
   voucher.status = 'redeemed';
   voucher.redeemedAt = Date.now();
   voucher.redeemedByClientId = clientId;
-  voucher.redeemedByDeviceFingerprint = deviceFingerprint;
-  const subscription = activateProForClient(clientId, deviceFingerprint);
+  voucher.redeemedByDeviceFingerprint = cleanDeviceFp;
+  voucher.lockedDeviceId = serverCombinedLockId;
+  const subscription = activateProForClient(clientId, cleanDeviceFp);
   persistStore();
 
   void syncRecordToSupabase(
@@ -954,11 +1169,40 @@ export function redeemVoucherCode(
       status: voucher.status,
       redeemed_at: voucher.redeemedAt,
       redeemed_by_client_id: voucher.redeemedByClientId,
+      redeemed_by_device_fingerprint: voucher.redeemedByDeviceFingerprint,
+      locked_device_id: voucher.lockedDeviceId,
     },
     'code'
   );
 
   return { ok: true, subscription };
+}
+
+export async function redeemVoucherCodeWithSupabaseCheck(
+  codeRaw: string,
+  clientIdRaw: string,
+  deviceFingerprintRaw?: string,
+  clientBoundDeviceIdRaw?: string
+): Promise<RedeemVoucherResult> {
+  const code = normalizeVoucherCode(codeRaw);
+  const store = ensureStoreLoaded();
+
+  // Check Supabase first if configured so cross-device reuse is blocked even across server restarts
+  if (code.length >= 4) {
+    const remoteVoucher = await fetchVoucherFromSupabase(code);
+    if (remoteVoucher) {
+      const idx = store.vouchers.findIndex((v) => v.code === code);
+      if (idx === -1) {
+        store.vouchers.unshift(remoteVoucher);
+        persistStore();
+      } else if (remoteVoucher.status === 'redeemed' && store.vouchers[idx].status !== 'redeemed') {
+        store.vouchers[idx] = remoteVoucher;
+        persistStore();
+      }
+    }
+  }
+
+  return redeemVoucherCode(codeRaw, clientIdRaw, deviceFingerprintRaw, clientBoundDeviceIdRaw);
 }
 
 function cleanApiKeyValue(raw: unknown): string {
@@ -1024,6 +1268,8 @@ export function getAdminEngineKeys(): {
         '',
       groqKey:
         store.adminEngineKeys?.groqKey ||
+        process.env.XAI_API_KEY ||
+        process.env.VITE_XAI_API_KEY ||
         process.env.GROQ_API_KEY ||
         process.env.VITE_GROQ_API_KEY ||
         '',

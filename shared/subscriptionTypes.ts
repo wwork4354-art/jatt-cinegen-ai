@@ -17,6 +17,9 @@ export const DAILY_LIMIT_REACHED_MESSAGE =
 export const PRO_DURATION_LOCKED_MESSAGE =
   '10s aur 15s videos sirf Pro plan (Rs. 300 / 30 Days) ke liye hain! Free users rozana 5-second videos bana sakte hain.';
 
+export const CODE_LOCKED_OTHER_DEVICE_MESSAGE =
+  'This code is already locked to another device. Please purchase your own Rs. 300 plan to get a new code.';
+
 export type PaymentMethod = 'jazzcash' | 'easypaisa' | 'nayapay';
 export type SubscriptionPlanStatus = 'trial' | 'pro' | 'expired';
 export type PaymentRequestStatus = 'pending' | 'approved' | 'rejected';
@@ -63,6 +66,7 @@ export interface ActivationVoucherRecord {
   redeemedAt: number | null;
   redeemedByClientId: string | null;
   redeemedByDeviceFingerprint?: string | null;
+  lockedDeviceId?: string | null;
   status: 'active' | 'redeemed';
   note?: string;
 }

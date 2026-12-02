@@ -14,6 +14,7 @@ import { getSyncDeviceFingerprint } from './deviceFingerprint';
 const SUBSCRIPTION_STORAGE_KEY = 'jatt_cinegen_subscription_v1';
 const CLIENT_ID_STORAGE_KEY = 'jatt_cinegen_client_id_v1';
 export const ADMIN_UNLOCKED_STORAGE_KEY = 'isAdminUnlocked';
+const ADMIN_TOKEN_STORAGE_KEY = 'jatt_cinegen_admin_token_v1';
 
 export function readAdminUnlockedFlag(): boolean {
   try {
@@ -29,6 +30,27 @@ export function writeAdminUnlockedFlag(enabled: boolean): void {
       localStorage.setItem(ADMIN_UNLOCKED_STORAGE_KEY, 'true');
     } else {
       localStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readStoredAdminToken(): string | null {
+  try {
+    const tok = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
+    return tok && tok.length >= 32 ? tok : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredAdminToken(token: string | null): void {
+  try {
+    if (token && token.length >= 32) {
+      localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
     }
   } catch {
     // Ignore storage quota errors

@@ -40,7 +40,7 @@ import {
   isDeviceOrClientProActive,
   issueAdminSessionToken,
   listAllPaymentsAndVouchers,
-  redeemVoucherCode,
+  redeemVoucherCodeWithSupabaseCheck,
   rejectPaymentRequest,
   resolveServerApiKey,
   revokeAdminSessionToken,
@@ -172,15 +172,21 @@ async function enhancePromptWithGroq(params: {
   maxTokens?: number;
   temperature?: number;
 }): Promise<string> {
+  const key = params.groqKey.trim();
+  const isXaiGrok = key.startsWith('xai-');
   return callOpenAiCompatibleChat({
-    url: 'https://api.groq.com/openai/v1/chat/completions',
-    apiKey: params.groqKey,
-    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    url: isXaiGrok
+      ? 'https://api.x.ai/v1/chat/completions'
+      : 'https://api.groq.com/openai/v1/chat/completions',
+    apiKey: key,
+    models: isXaiGrok
+      ? ['grok-3-mini', 'grok-2-latest']
+      : ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
     systemPrompt: params.systemPrompt,
     userPrompt: params.userPrompt,
     maxTokens: params.maxTokens,
     temperature: params.temperature,
-    label: 'Groq AI',
+    label: isXaiGrok ? 'Grok xAI' : 'Groq AI',
   });
 }
 
@@ -307,6 +313,7 @@ async function startServer() {
   app.use(
     [
       '/api/admin/verify-vault-pin',
+      '/api/admin/session',
       '/api/admin/payments',
       '/api/admin/vouchers',
       '/api/admin/engine-keys',
@@ -570,22 +577,31 @@ async function startServer() {
     });
   });
 
-  app.post('/api/vouchers/redeem', (req, res) => {
+  app.post('/api/vouchers/redeem', async (req, res) => {
     const body = (req.body || {}) as {
       code?: string;
       clientId?: string;
       deviceFingerprint?: string;
+      boundDeviceId?: string;
     };
-    const result = redeemVoucherCode(
+    const result = await redeemVoucherCodeWithSupabaseCheck(
       body.code || '',
       body.clientId || '',
-      body.deviceFingerprint || ''
+      body.deviceFingerprint || '',
+      body.boundDeviceId || ''
     );
     if (!result.ok || !result.subscription) {
-      res.status(400).json({ error: result.error || 'Invalid voucher code.' });
+      res.status(result.lockedToOtherDevice ? 403 : 400).json({
+        error: result.error || 'Invalid voucher code.',
+        lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
+      });
       return;
     }
-    res.json({ ok: true, subscription: result.subscription });
+    res.json({
+      ok: true,
+      alreadyLockedSameDevice: Boolean(result.alreadyLockedSameDevice),
+      subscription: result.subscription,
+    });
   });
 
   const requireAdminAuth = (
@@ -629,13 +645,27 @@ async function startServer() {
     res.json(result);
   });
 
-  app.post('/api/admin/vouchers/generate', requireAdminAuth, (req, res) => {
-    const note =
-      typeof (req.body as { note?: unknown })?.note === 'string'
-        ? (req.body as { note: string }).note
+  app.get('/api/admin/session', requireAdminAuth, (req, res) => {
+    const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : '';
+    const deviceFingerprint =
+      typeof req.query.deviceFingerprint === 'string' ? req.query.deviceFingerprint : '';
+    const subscription =
+      clientId || deviceFingerprint
+        ? grantAdminVipForDevice(clientId, deviceFingerprint)
         : undefined;
-    const voucher = createAdminVoucher(note);
-    res.status(201).json({ ok: true, voucher });
+    res.json({ valid: true, subscription });
+  });
+
+  app.post('/api/admin/vouchers/generate', requireAdminAuth, (req, res) => {
+    const body = (req.body || {}) as { note?: unknown; customCode?: unknown };
+    const note = typeof body.note === 'string' ? body.note : undefined;
+    const customCode = typeof body.customCode === 'string' ? body.customCode : undefined;
+    const result = createAdminVoucher(note, customCode);
+    if (!result.ok || !result.voucher) {
+      res.status(400).json({ error: result.error || 'Could not create voucher code.' });
+      return;
+    }
+    res.status(201).json({ ok: true, voucher: result.voucher });
   });
 
   app.get('/api/admin/engine-keys', requireAdminAuth, (_req, res) => {
@@ -744,6 +774,8 @@ async function startServer() {
       const resolvedGroqKey = resolveServerApiKey(
         groqKey,
         'groqKey',
+        'VITE_XAI_API_KEY',
+        'XAI_API_KEY',
         'VITE_GROQ_API_KEY',
         'GROQ_API_KEY'
       );
