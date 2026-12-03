@@ -56,7 +56,7 @@ export type AspectRatio = '16:9' | '9:16' | '1:1';
 
 export type StylePresetId = 'realistic' | 'anime' | '3d-render' | 'cinematic' | 'none';
 
-export type VideoDuration = '5s' | '10s' | '15s';
+export type VideoDuration = '5s' | '10m';
 
 export type VideoQuality = '720p' | '1080p' | '4k';
 
@@ -119,7 +119,7 @@ export interface CreationItem {
   aspectRatio: AspectRatio;
   width: number;
   height: number;
-  duration?: VideoDuration;
+  duration?: VideoDuration | '10s' | '15s';
   cameraMotion?: CameraMotionId;
   quality?: VideoQuality;
   engineLabel: string;

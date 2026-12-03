@@ -4,18 +4,17 @@ export const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 export const THIRTY_DAYS_MS = PRO_DURATION_DAYS * ONE_DAY_MS;
 export const PRO_UNLIMITED_CREDITS = 9999;
 
-// Day 1 vs Daily Free Quota (5-second videos only)
-export const DAY_1_FREE_CREDITS = 10;
+// Daily Free Quota (maximum 2 videos per day, 5-second only)
 export const DAILY_FREE_CREDITS = 2;
-export const FREE_TRIAL_CREDITS = DAY_1_FREE_CREDITS;
+export const FREE_TRIAL_CREDITS = DAILY_FREE_CREDITS;
 
 export const JAZZCASH_EASYPAISA_NUMBER = '03214383976';
 
 export const DAILY_LIMIT_REACHED_MESSAGE =
-  'Aaj ki free 5-second videos khatam ho gayi hain! Kal phir 2 free videos milengi, ya unlimited 10s-15s videos ke liye Rs. 300 (JazzCash/EasyPaisa: 03214383976) par Pro plan active karein.';
+  'Aaj ki 2 free 5s videos khatam ho gayi hain! Kal phir 2 free videos milengi, ya unlimited 5s aur 10-Minute (10m) videos ke liye Rs. 300/mo par Pro plan upgrade karein.';
 
 export const PRO_DURATION_LOCKED_MESSAGE =
-  '10s aur 15s videos sirf Pro plan (Rs. 300 / 30 Days) ke liye hain! Free users rozana 5-second videos bana sakte hain.';
+  '10-Minute (10m) videos sirf Pro plan (Rs. 300/mo) ke liye hain! Free users rozana 2 videos (5s) bana sakte hain.';
 
 export const CODE_LOCKED_OTHER_DEVICE_MESSAGE =
   'This code is already locked to another device. Please purchase your own Rs. 300 plan to get a new code.';
@@ -30,7 +29,6 @@ export interface UserSubscriptionState {
   planStatus: SubscriptionPlanStatus;
   credits: number;
   dailyFreeTotal: number;
-  isDayOne: boolean;
   firstSeenAt: number;
   quotaWindowStart: number;
   nextResetAt: number;

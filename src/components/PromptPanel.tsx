@@ -130,7 +130,6 @@ interface PromptPanelProps {
   proStatusLabel?: string;
   freeQuotaRemaining: number;
   freeQuotaTotal: number;
-  isDayOne: boolean;
   onProDurationBlocked: () => void;
   onSecurityAlert: (message: string) => void;
   isGenerating: boolean;
@@ -262,7 +261,6 @@ export function PromptPanel({
   proStatusLabel,
   freeQuotaRemaining,
   freeQuotaTotal,
-  isDayOne,
   onProDurationBlocked,
   onSecurityAlert,
   isGenerating,
@@ -881,12 +879,12 @@ export function PromptPanel({
 
   const subtitle =
     mode === 'text-to-image'
-      ? 'Generate Full HD images via Together AI (FLUX.1-schnell-Free) or 100% free Pollinations AI.'
+      ? 'Generate Full HD images via Together AI (FLUX.1-schnell) or Pollinations AI.'
       : mode === 'lip-sync'
       ? 'Upload any Portrait Photo + Song or typed dialogue in 19 languages & Punjabi dialects — synced via Hugging Face & Replicate SadTalker GPUs with instant Animator backup.'
       : mode === 'text-to-video'
-      ? 'Generates real character & object motion via Wan 2.1, Fal.ai, Replicate, Agnes AI & CogVideoX APIs (falls back to animated Pollinations only if APIs fail).'
-      : 'Upload any reference photo and animate real character & scene motion via Wan 2.1 I2V, Fal.ai, Replicate, Google Veo & LTX-Video.';
+      ? 'Free users get 2 videos (5s) per day via Wan 2.1, Fal.ai, Replicate, Agnes AI & CogVideoX. Pro (Rs. 300/mo) unlocks unlimited 5s & 10-Minute videos.'
+      : 'Animate any photo (5s Free, 2/day · Pro Rs. 300/mo unlocks unlimited 5s & 10-Minute videos) via Wan 2.1 I2V, Fal.ai, Replicate & Google Veo.';
 
   return (
     <section
@@ -1660,7 +1658,7 @@ export function PromptPanel({
       {/* Video-specific Controls */}
       {isVideoMode && (
         <div className="space-y-4 border-t border-white/[0.08] pt-4">
-          {/* Duration (5s Free vs 10s/15s Pro) */}
+          {/* Duration (5s (Free) vs 10m (Pro)) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-300">
@@ -1669,14 +1667,12 @@ export function PromptPanel({
               </span>
               <span className="text-[11px] font-mono tabular-nums text-cyan-300/90">
                 {isProActive
-                  ? proStatusLabel || 'Pro Active · 5s/10s/15s Unlocked'
-                  : isDayOne
-                  ? `Day 1 Bonus: ${freeQuotaRemaining}/${freeQuotaTotal} Free (5s)`
-                  : `Daily Free: ${freeQuotaRemaining}/${freeQuotaTotal} Today (5s)`}
+                  ? proStatusLabel || 'Pro Active · Unlimited 5s & 10m Unlocked'
+                  : `${Math.min(freeQuotaTotal, Math.max(0, freeQuotaRemaining))}/${freeQuotaTotal} Free 5s Videos Left Today`}
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-white/10 bg-[#07090E] p-1">
-              {(['5s', '10s', '15s'] as VideoDuration[]).map((dur) => {
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#07090E] p-1">
+              {(['5s', '10m'] as VideoDuration[]).map((dur) => {
                 const isLockedPro = !isProActive && dur !== '5s';
                 const isSelected = isProActive ? duration === dur : dur === '5s';
                 return (
@@ -1699,15 +1695,15 @@ export function PromptPanel({
                     }`}
                   >
                     {isLockedPro && <Lock className="h-3 w-3 shrink-0 text-amber-300" />}
-                    <span>{dur === '5s' ? '5s (Free)' : `${dur} (Pro)`}</span>
+                    <span>{dur === '5s' ? '5s (Free)' : '10m (Pro)'}</span>
                   </button>
                 );
               })}
             </div>
             <p className="text-[11px] leading-snug text-cyan-300/80">
               {isProActive
-                ? 'Pro Plan active: Generate unlimited 5s, 10s, and 15s AI videos via Wan 2.1, CogVideoX-5b, LTX-Video & Veo.'
-                : 'Free users can generate 5s videos (Day 1: 10 free, then 2/day). Upgrade to Pro (Rs. 300/mo) for unlimited 10s & 15s videos.'}
+                ? 'Pro Plan active (Rs. 300/mo): Generate unlimited 5s and 10-Minute (10m) AI videos via Wan 2.1, CogVideoX-5b, LTX-Video & Veo.'
+                : 'Free users get 2 videos (5s) per day. Upgrade to Pro (Rs. 300/mo) to unlock unlimited 5s and 10-Minute (10m) videos.'}
             </p>
           </div>
 

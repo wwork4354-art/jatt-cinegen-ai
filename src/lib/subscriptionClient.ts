@@ -1,6 +1,5 @@
 import {
   DAILY_FREE_CREDITS,
-  DAY_1_FREE_CREDITS,
   ONE_DAY_MS,
   PRO_UNLIMITED_CREDITS,
   THIRTY_DAYS_MS,
@@ -74,7 +73,6 @@ export interface ServerSubscriptionPayload {
   planStatus: SubscriptionPlanStatus;
   credits: number;
   dailyFreeTotal: number;
-  isDayOne: boolean;
   firstSeenAt: number;
   quotaWindowStart: number;
   nextResetAt: number;
@@ -109,9 +107,8 @@ export function createDefaultSubscription(
     clientId,
     deviceFingerprint,
     planStatus: 'trial',
-    credits: DAY_1_FREE_CREDITS,
-    dailyFreeTotal: DAY_1_FREE_CREDITS,
-    isDayOne: true,
+    credits: DAILY_FREE_CREDITS,
+    dailyFreeTotal: DAILY_FREE_CREDITS,
     firstSeenAt: now,
     quotaWindowStart: now,
     nextResetAt: now + ONE_DAY_MS,
@@ -154,7 +151,6 @@ export function evaluateExpiryOnState(
         nextState: {
           ...state,
           planStatus: 'expired',
-          isDayOne: false,
           dailyFreeTotal: DAILY_FREE_CREDITS,
           credits: DAILY_FREE_CREDITS,
           quotaWindowStart: now,
@@ -184,18 +180,28 @@ export function evaluateExpiryOnState(
     return { nextState: state, justExpired: false };
   }
 
-  // 2. Daily 24-hour quota refresh for Free / Expired users (strictly NO rollover)
+  // 2. Daily 24-hour quota refresh for Free / Expired users (strictly max 2/day, NO rollover)
   if (now >= state.quotaWindowStart + ONE_DAY_MS) {
     const elapsedWindows = Math.floor((now - state.quotaWindowStart) / ONE_DAY_MS);
     const alignedWindowStart = state.quotaWindowStart + elapsedWindows * ONE_DAY_MS;
     return {
       nextState: {
         ...state,
-        isDayOne: false,
         dailyFreeTotal: DAILY_FREE_CREDITS,
         credits: DAILY_FREE_CREDITS,
         quotaWindowStart: alignedWindowStart,
         nextResetAt: alignedWindowStart + ONE_DAY_MS,
+      },
+      justExpired: false,
+    };
+  }
+
+  if (state.dailyFreeTotal !== DAILY_FREE_CREDITS || state.credits > DAILY_FREE_CREDITS) {
+    return {
+      nextState: {
+        ...state,
+        dailyFreeTotal: DAILY_FREE_CREDITS,
+        credits: Math.min(DAILY_FREE_CREDITS, Math.max(0, state.credits)),
       },
       justExpired: false,
     };
@@ -229,23 +235,16 @@ export function loadLocalSubscription(): UserSubscriptionState {
       typeof parsed.quotaWindowStart === 'number' && Number.isFinite(parsed.quotaWindowStart)
         ? parsed.quotaWindowStart
         : firstSeenAt;
-    const isDayOne =
-      typeof parsed.isDayOne === 'boolean'
-        ? parsed.isDayOne
-        : now - firstSeenAt < ONE_DAY_MS;
-    const dailyFreeTotal =
-      typeof parsed.dailyFreeTotal === 'number' && Number.isFinite(parsed.dailyFreeTotal)
-        ? parsed.dailyFreeTotal
-        : isDayOne
-        ? DAY_1_FREE_CREDITS
-        : DAILY_FREE_CREDITS;
+    const dailyFreeTotal = DAILY_FREE_CREDITS;
 
     const credits =
-      typeof parsed.credits === 'number' && Number.isFinite(parsed.credits)
-        ? Math.max(0, Math.min(PRO_UNLIMITED_CREDITS, Math.floor(parsed.credits)))
-        : validStatus === 'pro'
-        ? PRO_UNLIMITED_CREDITS
-        : dailyFreeTotal;
+      validStatus === 'pro'
+        ? typeof parsed.credits === 'number' && Number.isFinite(parsed.credits)
+          ? Math.max(0, Math.min(PRO_UNLIMITED_CREDITS, Math.floor(parsed.credits)))
+          : PRO_UNLIMITED_CREDITS
+        : typeof parsed.credits === 'number' && Number.isFinite(parsed.credits)
+        ? Math.max(0, Math.min(DAILY_FREE_CREDITS, Math.floor(parsed.credits)))
+        : DAILY_FREE_CREDITS;
 
     const start =
       typeof parsed.subscriptionStartDate === 'number' &&
@@ -267,7 +266,6 @@ export function loadLocalSubscription(): UserSubscriptionState {
       planStatus: validStatus,
       credits,
       dailyFreeTotal,
-      isDayOne,
       firstSeenAt,
       quotaWindowStart,
       nextResetAt:
@@ -364,13 +362,21 @@ export function mergeServerSubscriptionState(
   rs: ServerSubscriptionPayload
 ): UserSubscriptionState {
   const resolvedAdminVip = Boolean(rs.isAdminVip) || readAdminUnlockedFlag();
+  const isPro =
+    resolvedAdminVip ||
+    (rs.planStatus === 'pro' &&
+      typeof rs.subscriptionExpiryDate === 'number' &&
+      rs.subscriptionExpiryDate > Date.now());
   return {
     ...current,
     deviceFingerprint: rs.deviceFingerprint || current.deviceFingerprint,
     planStatus: resolvedAdminVip ? 'pro' : rs.planStatus,
-    credits: resolvedAdminVip ? PRO_UNLIMITED_CREDITS : rs.credits,
-    dailyFreeTotal: rs.dailyFreeTotal,
-    isDayOne: rs.isDayOne,
+    credits: resolvedAdminVip
+      ? PRO_UNLIMITED_CREDITS
+      : isPro
+      ? rs.credits
+      : Math.min(DAILY_FREE_CREDITS, Math.max(0, rs.credits)),
+    dailyFreeTotal: DAILY_FREE_CREDITS,
     firstSeenAt: rs.firstSeenAt,
     quotaWindowStart: rs.quotaWindowStart,
     nextResetAt: rs.nextResetAt,
@@ -404,7 +410,7 @@ export async function fetchServerSubscriptionStatus(
 export async function consumeServerGenerationQuota(input: {
   clientId: string;
   deviceFingerprint: string;
-  duration: '5s' | '10s' | '15s';
+  duration: '5s' | '10m';
   kind: 'video' | 'image';
 }): Promise<{
   allowed: boolean;

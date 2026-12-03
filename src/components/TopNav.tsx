@@ -158,19 +158,15 @@ export function TopNav({
               <Crown className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {subscription.planStatus === 'expired'
-                  ? 'Renew Pro (Rs. 300)'
-                  : 'Buy 1-Month Pro (Rs. 300)'}
+                  ? 'Renew Pro (Rs. 300/mo)'
+                  : 'Upgrade to Pro (Rs. 300/mo)'}
               </span>
             </button>
           )}
 
           {!isAdminVip && !isProActive && (
-            <span className="hidden md:inline-block text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap shrink-0">
-              {subscription.credits > 0
-                ? `${subscription.credits}/${subscription.dailyFreeTotal} Free 5s${
-                    subscription.isDayOne ? ' · Day 1' : ' Today'
-                  }`
-                : `0/${subscription.dailyFreeTotal} Free Today`}
+            <span className="hidden sm:inline-flex items-center rounded-md border border-cyan-400/25 bg-cyan-400/10 px-2.5 py-1 text-[11px] font-mono font-semibold tabular-nums text-cyan-200 whitespace-nowrap shrink-0">
+              {`${Math.min(2, Math.max(0, subscription.credits))}/2 Free 5s Videos Left Today`}
             </span>
           )}
 
@@ -183,6 +179,12 @@ export function TopNav({
           </button>
         </div>
       </div>
+
+      {!isAdminVip && !isProActive && (
+        <div className="flex sm:hidden items-center justify-center border-t border-white/[0.06] bg-[#0A0E16] px-4 py-1 text-[11px] font-mono font-semibold tabular-nums text-cyan-200">
+          {`${Math.min(2, Math.max(0, subscription.credits))}/2 Free 5s Videos Left Today`}
+        </div>
+      )}
 
       {/* Compact Mobile & Tablet Navigation Row */}
       <nav

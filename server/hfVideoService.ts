@@ -432,7 +432,7 @@ async function tryAgnesAiVideo(params: {
   prompt: string;
   mode: HfVideoMode;
   aspectRatio: HfAspectRatio;
-  duration?: '5s' | '10s' | '15s';
+  duration?: '5s' | '10m';
   imageDataUrl?: string;
   timeoutMs: number;
   onProgress: (percent: number, message: string) => void;
@@ -444,7 +444,7 @@ async function tryAgnesAiVideo(params: {
 
   const width = aspectRatio === '9:16' ? 720 : aspectRatio === '1:1' ? 768 : 1280;
   const height = aspectRatio === '9:16' ? 1280 : aspectRatio === '1:1' ? 768 : 720;
-  const durationSeconds = duration === '10s' || duration === '15s' ? 10 : 5;
+  const durationSeconds = duration === '10m' ? 10 : 5;
 
   const submitBody: Record<string, unknown> = {
     model: 'agnes-video-2.5',
@@ -896,7 +896,7 @@ async function tryDigenAiVideo(params: {
   negativePrompt?: string;
   mode: HfVideoMode;
   aspectRatio: HfAspectRatio;
-  duration?: '5s' | '10s' | '15s';
+  duration?: '5s' | '10m';
   seed?: number;
   imageDataUrl?: string;
   timeoutMs: number;
@@ -925,7 +925,7 @@ async function tryDigenAiVideo(params: {
   const isI2v = mode === 'image-to-video' && Boolean(imageDataUrl);
   const width = aspectRatio === '9:16' ? 720 : aspectRatio === '1:1' ? 768 : 1280;
   const height = aspectRatio === '9:16' ? 1280 : aspectRatio === '1:1' ? 768 : 720;
-  const durationSeconds = duration === '10s' || duration === '15s' ? 10 : 5;
+  const durationSeconds = duration === '10m' ? 10 : 5;
 
   onProgress(24, isI2v ? 'Routing photo to Digen AI Image-to-Video Engine...' : 'Routing to Digen AI Video Engine...');
 
@@ -1511,7 +1511,7 @@ export async function generateSmartMultiEngineVideo(params: {
   negativePrompt?: string;
   mode: HfVideoMode;
   aspectRatio: HfAspectRatio;
-  duration?: '5s' | '10s' | '15s';
+  duration?: '5s' | '10m';
   seed?: number;
   imageDataUrl?: string;
   publicOrigin?: string;

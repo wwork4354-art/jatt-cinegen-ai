@@ -293,7 +293,7 @@ export function ProPaymentModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Buy 1-Month Pro Plan via NayaPay, EasyPaisa, or JazzCash"
+      aria-label="Upgrade to Pro (Rs. 300/mo) via NayaPay, EasyPaisa, or JazzCash"
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
     >
@@ -310,15 +310,15 @@ export function ProPaymentModal({
             <div>
               <h2 className="font-display text-lg font-bold text-white">
                 {reason === 'expired'
-                  ? 'Your 1-Month Plan Has Expired — Renew for Rs. 300'
+                  ? 'Your 1-Month Plan Has Expired — Renew Pro (Rs. 300/mo)'
                   : reason === 'pro-duration'
-                  ? 'Unlock 10s & 15s Videos — Upgrade to Pro (Rs. 300)'
+                  ? 'Unlock 10-Minute (10m) Videos — Upgrade to Pro (Rs. 300/mo)'
                   : reason === 'daily-limit-reached'
-                  ? 'Daily Free Quota Complete — Upgrade to Pro (Rs. 300)'
-                  : 'Buy 1-Month Pro (Rs. 300)'}
+                  ? 'Daily Free Quota Complete — Upgrade to Pro (Rs. 300/mo)'
+                  : 'Upgrade to Pro (Rs. 300/mo)'}
               </h2>
               <p className="text-xs text-slate-400">
-                15s Videos · AI Lip-Sync · HD / 4K Export · {PRO_DURATION_DAYS} Days · NayaPay / EasyPaisa / JazzCash
+                Unlimited 5s &amp; 10-Minute (10m) Videos · AI Lip-Sync · HD / 4K · {PRO_DURATION_DAYS} Days · Free: 2 Videos (5s)/Day
               </p>
             </div>
           </div>
@@ -344,7 +344,7 @@ export function ProPaymentModal({
                 Your 30-Day Pro Access Has Expired — Renew Rs. 300 Plan
               </div>
               <div className="text-rose-200/90">
-                Your 1-month Pro validity has ended and your device returned to free 5-second limits. Send Rs. 300 via NayaPay / EasyPaisa / JazzCash or enter a new 30-day activation code below to unlock 15s videos, Lip-Sync &amp; HD export again.
+                Your 1-month Pro validity has ended and your device returned to the free daily limit (2 videos of 5s per day). Send Rs. 300 via NayaPay / EasyPaisa / JazzCash or enter a new 30-day activation code below to unlock unlimited 5s &amp; 10-Minute (10m) videos, Lip-Sync &amp; HD export again.
               </div>
             </div>
           </div>
@@ -357,7 +357,7 @@ export function ProPaymentModal({
           >
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
             <div className="space-y-0.5">
-              <div className="font-bold text-white">10s, 15s Videos &amp; 4K Require Pro Plan</div>
+              <div className="font-bold text-white">10-Minute (10m) Videos &amp; 4K Require Pro Plan</div>
               <div className="text-amber-100/90">{PRO_DURATION_LOCKED_MESSAGE}</div>
             </div>
           </div>
@@ -462,7 +462,7 @@ export function ProPaymentModal({
               Is number ({JAZZCASH_EASYPAISA_NUMBER}) par NayaPay, EasyPaisa ya JazzCash se Rs. 300 send karein. Payment ke baad apna 30-day activation code darj karein ya neeche TID submit karein.
             </p>
             <p className="text-[11px] text-slate-400">
-              Send Rs. 300 via NayaPay, EasyPaisa, or JazzCash to {JAZZCASH_EASYPAISA_NUMBER} to unlock 15s videos, AI Lip-Sync, and HD/4K exports for 30 days.
+              Free users get 2 videos (5s) per day. Send Rs. 300/mo via NayaPay, EasyPaisa, or JazzCash to {JAZZCASH_EASYPAISA_NUMBER} to unlock unlimited 5s &amp; 10-Minute (10m) videos, AI Lip-Sync, and HD/4K exports for 30 days.
             </p>
           </div>
         </div>

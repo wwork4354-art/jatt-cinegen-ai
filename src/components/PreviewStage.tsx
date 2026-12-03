@@ -263,8 +263,8 @@ export function PreviewStage({
               <h2 className="font-display text-lg font-semibold text-slate-200">
                 {mode === 'lifetime-free'
                   ? lifetimeSubTab === 'generate-image'
-                    ? 'Jatt Lifetime Free Image Engine'
-                    : 'Jatt Lifetime Client-Side Motion Studio'
+                    ? 'Jatt AI Image Studio'
+                    : 'Jatt AI Motion Studio'
                   : mode === 'film-director'
                   ? 'Film Scene & Dialogue Director'
                   : mode === 'text-to-image'
@@ -275,11 +275,11 @@ export function PreviewStage({
               </h2>
               <p className="text-xs leading-relaxed text-slate-500">
                 {mode === 'lifetime-free'
-                  ? '100% free forever with zero API keys, zero login, and zero monthly billing.'
+                  ? 'Free users get 2 videos (5s) per day. Pro users (Rs. 300/mo) unlock unlimited 5s and 10-Minute videos.'
                   : mode === 'film-director'
                   ? 'Cast multiple characters, assign spoken lines, and stitch a multi-character lip-synced sequence.'
                   : mode === 'lip-sync'
-                  ? 'Upload any portrait photo + song or typed speech in 15 languages to animate it for free.'
+                  ? 'Upload any portrait photo + song or typed speech in 15 languages (2 free 5s videos/day, unlimited 5s & 10m with Pro Rs. 300/mo).'
                   : strings.readySubtitle}
               </p>
             </div>

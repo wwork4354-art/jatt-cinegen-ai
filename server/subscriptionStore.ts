@@ -9,7 +9,6 @@ import {
   CODE_LOCKED_OTHER_DEVICE_MESSAGE,
   DAILY_FREE_CREDITS,
   DAILY_LIMIT_REACHED_MESSAGE,
-  DAY_1_FREE_CREDITS,
   ONE_DAY_MS,
   PRO_DURATION_DAYS,
   PRO_DURATION_LOCKED_MESSAGE,
@@ -34,7 +33,6 @@ export interface ServerClientSubscription {
   planStatus: SubscriptionPlanStatus;
   credits: number;
   dailyFreeTotal: number;
-  isDayOne: boolean;
   firstSeenAt: number;
   quotaWindowStart: number;
   nextResetAt: number;
@@ -400,9 +398,8 @@ function createInitialDeviceSubscription(
     clientId,
     deviceFingerprint,
     planStatus: 'trial',
-    credits: DAY_1_FREE_CREDITS,
-    dailyFreeTotal: DAY_1_FREE_CREDITS,
-    isDayOne: true,
+    credits: DAILY_FREE_CREDITS,
+    dailyFreeTotal: DAILY_FREE_CREDITS,
     firstSeenAt: now,
     quotaWindowStart: now,
     nextResetAt: now + ONE_DAY_MS,
@@ -432,12 +429,8 @@ function evaluateSubscriptionWindow(
     next.nextResetAt = next.quotaWindowStart + ONE_DAY_MS;
     changed = true;
   }
-  if (typeof next.isDayOne !== 'boolean') {
-    next.isDayOne = now - next.firstSeenAt < ONE_DAY_MS;
-    changed = true;
-  }
-  if (typeof next.dailyFreeTotal !== 'number' || !Number.isFinite(next.dailyFreeTotal)) {
-    next.dailyFreeTotal = next.isDayOne ? DAY_1_FREE_CREDITS : DAILY_FREE_CREDITS;
+  if (next.dailyFreeTotal !== DAILY_FREE_CREDITS) {
+    next.dailyFreeTotal = DAILY_FREE_CREDITS;
     changed = true;
   }
 
@@ -464,7 +457,6 @@ function evaluateSubscriptionWindow(
     next = {
       ...next,
       planStatus: 'expired',
-      isDayOne: false,
       dailyFreeTotal: DAILY_FREE_CREDITS,
       credits: DAILY_FREE_CREDITS,
       quotaWindowStart: now,
@@ -483,17 +475,24 @@ function evaluateSubscriptionWindow(
     return { updated: next, changed };
   }
 
-  // 2. Free / Expired daily 24-hour reset (strictly NO rollover of unused credits)
+  // 2. Free / Expired daily 24-hour reset (strictly max 2/day, NO rollover of unused credits)
   if (now >= next.quotaWindowStart + ONE_DAY_MS) {
     const elapsedWindows = Math.floor((now - next.quotaWindowStart) / ONE_DAY_MS);
     const alignedWindowStart = next.quotaWindowStart + elapsedWindows * ONE_DAY_MS;
     next = {
       ...next,
-      isDayOne: false,
       dailyFreeTotal: DAILY_FREE_CREDITS,
       credits: DAILY_FREE_CREDITS,
       quotaWindowStart: alignedWindowStart,
       nextResetAt: alignedWindowStart + ONE_DAY_MS,
+      updatedAt: now,
+    };
+    changed = true;
+  } else if (next.credits > DAILY_FREE_CREDITS) {
+    next = {
+      ...next,
+      dailyFreeTotal: DAILY_FREE_CREDITS,
+      credits: DAILY_FREE_CREDITS,
       updatedAt: now,
     };
     changed = true;
@@ -572,7 +571,7 @@ export function isDeviceOrClientProActive(
 export function consumeGenerationQuota(input: {
   clientId: string;
   deviceFingerprint?: string;
-  duration?: '5s' | '10s' | '15s';
+  duration?: '5s' | '10m' | '10s' | '15s';
   kind?: 'video' | 'image';
 }): {
   allowed: boolean;
@@ -588,12 +587,12 @@ export function consumeGenerationQuota(input: {
   const now = Date.now();
   const current = getOrEvaluateClientSubscription(clientId, deviceFingerprint);
 
-  // Permanent Admin VIP: unlimited 5s, 10s, 15s, 4K with zero daily limits
+  // Permanent Admin VIP: unlimited 5s & 10-Minute (10m) videos, 4K, zero daily limits
   if (current.isAdminVip === true) {
     return { allowed: true, subscription: current };
   }
 
-  // Active Pro: unlimited 5s, 10s, and 15s for exact 30 days
+  // Active Pro: unlimited 5s and 10-Minute (10m) videos for 30 days
   if (
     current.planStatus === 'pro' &&
     typeof current.subscriptionExpiryDate === 'number' &&
@@ -604,7 +603,7 @@ export function consumeGenerationQuota(input: {
 
   // Free user duration restriction: ONLY 5s allowed for videos
   const reqKind = input.kind === 'image' ? 'image' : 'video';
-  if (reqKind === 'video' && (input.duration === '10s' || input.duration === '15s')) {
+  if (reqKind === 'video' && input.duration && input.duration !== '5s') {
     return {
       allowed: false,
       reason: 'pro-duration',
@@ -613,7 +612,7 @@ export function consumeGenerationQuota(input: {
     };
   }
 
-  // Daily quota check (Day 1 = 10, Day 2+ = 2 per 24h)
+  // Strict daily quota check: max 2 free videos per 24h
   if (current.credits <= 0) {
     return {
       allowed: false,
@@ -653,8 +652,7 @@ export function activateProForClient(
     deviceFingerprint: existing?.deviceFingerprint || deviceFingerprint,
     planStatus: 'pro',
     credits: PRO_UNLIMITED_CREDITS,
-    dailyFreeTotal: existing?.dailyFreeTotal ?? DAILY_FREE_CREDITS,
-    isDayOne: existing?.isDayOne ?? false,
+    dailyFreeTotal: DAILY_FREE_CREDITS,
     firstSeenAt: existing?.firstSeenAt ?? now,
     quotaWindowStart: existing?.quotaWindowStart ?? now,
     nextResetAt: existing?.nextResetAt ?? now + ONE_DAY_MS,
@@ -686,8 +684,7 @@ export function grantAdminVipForDevice(
     deviceFingerprint: existing?.deviceFingerprint || deviceFingerprint,
     planStatus: 'pro',
     credits: PRO_UNLIMITED_CREDITS,
-    dailyFreeTotal: existing?.dailyFreeTotal ?? DAY_1_FREE_CREDITS,
-    isDayOne: existing?.isDayOne ?? true,
+    dailyFreeTotal: DAILY_FREE_CREDITS,
     firstSeenAt: existing?.firstSeenAt ?? now,
     quotaWindowStart: existing?.quotaWindowStart ?? now,
     nextResetAt: existing?.nextResetAt ?? now + ONE_DAY_MS,
@@ -722,11 +719,8 @@ export function revokeAdminVipForDevice(
     ...existing,
     isAdminVip: false,
     planStatus: hasActivePaidPro ? 'pro' : 'trial',
-    credits: hasActivePaidPro
-      ? PRO_UNLIMITED_CREDITS
-      : existing.isDayOne
-      ? DAY_1_FREE_CREDITS
-      : DAILY_FREE_CREDITS,
+    dailyFreeTotal: DAILY_FREE_CREDITS,
+    credits: hasActivePaidPro ? PRO_UNLIMITED_CREDITS : DAILY_FREE_CREDITS,
     updatedAt: now,
   };
   store.subscriptions[canonicalKey] = resetSub;

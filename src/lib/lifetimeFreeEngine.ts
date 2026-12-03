@@ -504,7 +504,7 @@ export async function generateLifetimeFreeImage(params: {
     img: procedural.img,
     blob: procedural.blob,
     objectUrl: procedural.objectUrl,
-    providerLabel: 'Jatt Lifetime Canvas Synth (100% Offline)',
+    providerLabel: 'Jatt AI Canvas Synth (Offline)',
     width: fetchWidth,
     height: fetchHeight,
   };
@@ -834,7 +834,7 @@ export async function renderLifetimeFreeVideo(params: {
   } = params;
 
   const { width, height } = getTargetVideoDimensions(aspectRatio, quality);
-  const totalSeconds = duration === '5s' ? 5 : duration === '10s' ? 10 : 15;
+  const totalSeconds = duration === '5s' ? 5 : 15;
   const sceneCount = duration === '5s' ? 2 : 3;
   const cleanupUrls: string[] = [];
 
@@ -1038,8 +1038,8 @@ export async function renderLifetimeFreeVideo(params: {
     width,
     height,
     engineLabel: usedKeylessAiFrames
-      ? 'Jatt Lifetime Free Studio (Keyless AI + Canvas)'
-      : 'Jatt Lifetime Free Studio (100% Offline Canvas)',
+      ? 'Jatt AI Motion Studio (Keyless AI + Canvas)'
+      : 'Jatt AI Motion Studio (Offline Canvas)',
     scenes: sceneVariants,
   };
 }

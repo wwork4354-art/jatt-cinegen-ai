@@ -496,15 +496,18 @@ async function startServer() {
     const body = (req.body || {}) as {
       clientId?: string;
       deviceFingerprint?: string;
-      duration?: '5s' | '10s' | '15s';
+      duration?: '5s' | '10m' | '10s' | '15s';
       kind?: 'video' | 'image';
     };
+    const normalizedDuration =
+      body.duration === '10m' || body.duration === '10s' || body.duration === '15s'
+        ? '10m'
+        : '5s';
     const result = consumeGenerationQuota({
       clientId: typeof body.clientId === 'string' ? body.clientId : '',
       deviceFingerprint:
         typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '',
-      duration:
-        body.duration === '10s' || body.duration === '15s' ? body.duration : '5s',
+      duration: normalizedDuration,
       kind: body.kind === 'image' ? 'image' : 'video',
     });
 
@@ -1629,7 +1632,7 @@ async function startServer() {
       aspectRatio?: HfAspectRatio;
       style?: StylePreset;
       videoType?: VideoContentTypeId;
-      duration?: '5s' | '10s' | '15s';
+      duration?: '5s' | '10m' | '10s' | '15s';
       seed?: number;
       imageDataUrl?: string;
       geminiKey?: string;
@@ -1663,9 +1666,10 @@ async function startServer() {
     const safeRatio: HfAspectRatio =
       aspectRatio === '9:16' || aspectRatio === '1:1' ? aspectRatio : '16:9';
     const safeVideoType: VideoContentTypeId = normalizeVideoContentType(videoType);
-    const safeDuration = duration === '10s' || duration === '15s' ? duration : '5s';
+    const safeDuration: '5s' | '10m' =
+      duration === '10m' || duration === '10s' || duration === '15s' ? '10m' : '5s';
     if (
-      (safeDuration === '10s' || safeDuration === '15s') &&
+      safeDuration === '10m' &&
       !isDeviceOrClientProActive(clientId, deviceFingerprint)
     ) {
       res.status(403).json({ error: PRO_DURATION_LOCKED_MESSAGE });
@@ -2095,7 +2099,7 @@ async function startServer() {
       }
 
       if (
-        (duration === '10s' || duration === '15s') &&
+        (duration === '10m' || duration === '10s' || duration === '15s') &&
         !isDeviceOrClientProActive(clientId, deviceFingerprint)
       ) {
         res.status(403).json({ error: PRO_DURATION_LOCKED_MESSAGE });

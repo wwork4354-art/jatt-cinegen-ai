@@ -114,24 +114,24 @@ export function JattLifetimeStudio({
 
   return (
     <section
-      aria-label="Jatt AI Studio 100% Lifetime Free Engine"
+      aria-label="Jatt AI Motion Studio"
       className="flex h-full flex-col justify-between gap-5 rounded-2xl border border-white/[0.08] bg-[#0D1118] p-4 sm:p-6"
     >
       <div className="space-y-5">
         {/* Module Header */}
         <div className="space-y-1.5 border-b border-white/[0.08] pb-4">
           <h1 className="font-display text-xl font-bold tracking-tight text-white">
-            Jatt AI Studio (100% Lifetime Free Engine)
+            Jatt AI Motion Studio
           </h1>
           <p className="text-xs leading-relaxed text-slate-400">
-            Zero API keys · Zero login · Zero server cost forever. Keyless Pollinations URLs for free images + 100% browser-native Canvas, MediaRecorder &amp; Web Audio synthesis for video.
+            Free users get 2 videos (5s) per day. Pro users (Rs. 300/mo) unlock unlimited 5s and 10-Minute (10m) videos with Canvas &amp; Web Audio synthesis.
           </p>
         </div>
 
         {/* Generate Image / Generate Video Tabs */}
         <div
           role="tablist"
-          aria-label="Lifetime Free Studio modes"
+          aria-label="AI Motion Studio modes"
           className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#07090E] p-1"
         >
           <button
@@ -362,8 +362,8 @@ export function JattLifetimeStudio({
                   <Clock className="h-3.5 w-3.5 text-slate-400" />
                   Duration
                 </span>
-                <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#07090E] p-1">
-                  {(['5s', '10s', '15s'] as VideoDuration[]).map((dur) => {
+                <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#07090E] p-1">
+                  {(['5s', '10m'] as VideoDuration[]).map((dur) => {
                     const isLockedPro = !isProActive && dur !== '5s';
                     const isSelected = isProActive ? duration === dur : dur === '5s';
                     return (
@@ -386,7 +386,7 @@ export function JattLifetimeStudio({
                         }`}
                       >
                         {isLockedPro && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
-                        <span>{dur === '5s' ? '5s Free' : `${dur} Pro`}</span>
+                        <span>{dur === '5s' ? '5s (Free)' : '10m (Pro)'}</span>
                       </button>
                     );
                   })}
@@ -562,19 +562,19 @@ export function JattLifetimeStudio({
         {isGenerating ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Rendering Free Creation...</span>
+            <span>Rendering Creation...</span>
           </>
         ) : cooldownSeconds > 0 ? (
           <span className="font-mono tabular-nums">Cooldown · Wait {cooldownSeconds}s</span>
         ) : subTab === 'generate-image' ? (
           <>
             <ImageIcon className="h-4 w-4" />
-            <span>Generate Free Image (Zero Keys)</span>
+            <span>Generate AI Image</span>
           </>
         ) : (
           <>
             <Film className="h-4 w-4" />
-            <span>Render Free Client-Side Video</span>
+            <span>Generate Motion Studio Video</span>
           </>
         )}
       </button>

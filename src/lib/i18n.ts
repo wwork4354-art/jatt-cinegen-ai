@@ -104,12 +104,12 @@ export interface UIStrings {
 }
 
 const EN: UIStrings = {
-  navTextToVideo: 'Text to Video (15s Auto)',
+  navTextToVideo: 'Text to Video',
   navImageToVideo: 'Image to Video',
   navLipSync: 'AI Lip-Sync / Singing Photo',
   navFilmDirector: 'Film Director',
   navTextToImage: 'Text to Image',
-  navLifetimeFree: 'Lifetime Free',
+  navLifetimeFree: 'AI Motion Studio',
   navMyCreations: 'My Creations',
   newCanvas: 'New Canvas',
   languageLabel: 'Language',
@@ -144,9 +144,9 @@ const EN: UIStrings = {
   downloadImageBtn: 'Download Full HD',
   shareBtn: 'Share',
   animateImageBtn: 'Animate Image',
-  readyVideoTitle: 'Ready for Free Unlimited Video',
+  readyVideoTitle: 'Ready for AI Video Studio',
   readyImageTitle: 'Ready for Full HD Image Synthesis',
-  readySubtitle: 'Enter any prompt and generate 100% free with zero API keys or credit limits.',
+  readySubtitle: 'Free users get 2 videos (5s) per day. Pro users (Rs. 300/mo) unlock unlimited 5s and 10-Minute videos.',
   creationsTitle: 'My Creations',
   creationsSubtitle: 'All generated images and videos are stored locally for instant download.',
   creationsEmptyTitle: 'Your creations gallery is empty',
@@ -162,7 +162,7 @@ const EN: UIStrings = {
 const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
   en: EN,
   ur: {
-    navTextToVideo: 'ٹیکسٹ سے ویڈیو (15s آٹو)',
+    navTextToVideo: 'ٹیکسٹ سے ویڈیو',
     navImageToVideo: 'تصویر سے ویڈیو',
     navTextToImage: 'ٹیکسٹ سے تصویر',
     navMyCreations: 'میری تخلیقات',
@@ -189,7 +189,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'تیار کردہ جٹ آفیشل',
   },
   'pa-IN': {
-    navTextToVideo: 'ਟੈਕਸਟ ਤੋਂ ਵੀਡੀਓ (15s ਆਟੋ)',
+    navTextToVideo: 'ਟੈਕਸਟ ਤੋਂ ਵੀਡੀਓ',
     navImageToVideo: 'ਤਸਵੀਰ ਤੋਂ ਵੀਡੀਓ',
     navLipSync: 'AI ਲਿਪ-ਸਿੰਕ / ਬੋਲਦੀ ਤਸਵੀਰ',
     navTextToImage: 'ਟੈਕਸਟ ਤੋਂ ਤਸਵੀਰ',
@@ -218,7 +218,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'Jatt Official ਵੱਲੋਂ ਤਿਆਰ',
   },
   'pa-PK': {
-    navTextToVideo: 'ٹیکسٹ توں ویڈیو (15s آٹو)',
+    navTextToVideo: 'ٹیکسٹ توں ویڈیو',
     navImageToVideo: 'تصویر توں ویڈیو',
     navLipSync: 'AI لپ سنک / بولدی تصویر',
     navTextToImage: 'ٹیکسٹ توں تصویر',
@@ -247,7 +247,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'تیار کیتا جٹ آفیشل نے',
   },
   'pa-FSD': {
-    navTextToVideo: 'لکھ کے ویڈیو بناؤ استاد (15s)',
+    navTextToVideo: 'لکھ کے ویڈیو بناؤ استاد',
     navImageToVideo: 'فوٹو نوں نچاؤ (Image to Video)',
     navLipSync: 'فوٹو توں جگتاں تے گانے بلواؤ',
     navTextToImage: 'لکھ کے چس والی فوٹو کڈھو',
@@ -276,7 +276,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'فیصل آبادی تڑکا · جٹ آفیشل',
   },
   hi: {
-    navTextToVideo: 'टेक्स्ट से वीडियो (15s ऑटो)',
+    navTextToVideo: 'टेक्स्ट से वीडियो',
     navImageToVideo: 'फोटो से वीडियो',
     navTextToImage: 'टेक्स्ट से इमेज',
     navMyCreations: 'मेरी रचनाएँ',
@@ -302,7 +302,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'Jatt Official द्वारा निर्मित',
   },
   ar: {
-    navTextToVideo: 'نص إلى فيديو (15 ثانية)',
+    navTextToVideo: 'نص إلى فيديو',
     navImageToVideo: 'صورة إلى فيديو',
     navTextToImage: 'نص إلى صورة',
     navMyCreations: 'إبداعاتي',
@@ -328,7 +328,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'تطوير Jatt Official',
   },
   es: {
-    navTextToVideo: 'Texto a Video (15s Auto)',
+    navTextToVideo: 'Texto a Video',
     navImageToVideo: 'Imagen a Video',
     navTextToImage: 'Texto a Imagen',
     navMyCreations: 'Mis Creaciones',
@@ -352,7 +352,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: 'Mis Creaciones',
   },
   fr: {
-    navTextToVideo: 'Texte en Vidéo (15s Auto)',
+    navTextToVideo: 'Texte en Vidéo',
     navImageToVideo: 'Image en Vidéo',
     navTextToImage: 'Texte en Image',
     navMyCreations: 'Mes Créations',
@@ -376,7 +376,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: 'Mes Créations',
   },
   de: {
-    navTextToVideo: 'Text zu Video (15s Auto)',
+    navTextToVideo: 'Text zu Video',
     navImageToVideo: 'Bild zu Video',
     navTextToImage: 'Text zu Bild',
     navMyCreations: 'Meine Werke',
@@ -400,7 +400,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: 'Meine Werke',
   },
   tr: {
-    navTextToVideo: 'Metinden Video (15s Oto)',
+    navTextToVideo: 'Metinden Video',
     navImageToVideo: 'Görselden Video',
     navTextToImage: 'Metinden Görsel',
     navMyCreations: 'Eserlerim',
@@ -424,7 +424,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: 'Eserlerim',
   },
   ru: {
-    navTextToVideo: 'Текст в Видео (15с Авто)',
+    navTextToVideo: 'Текст в Видео',
     navImageToVideo: 'Фото в Видео',
     navTextToImage: 'Текст в Картинку',
     navMyCreations: 'Мои Работы',
@@ -449,7 +449,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: 'Мои Работы',
   },
   zh: {
-    navTextToVideo: '文生视频 (15秒自动)',
+    navTextToVideo: '文生视频',
     navImageToVideo: '图生视频',
     navTextToImage: '文生图片',
     navMyCreations: '我的作品',
@@ -474,7 +474,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: '我的作品',
   },
   ja: {
-    navTextToVideo: 'テキストから動画 (15秒自動)',
+    navTextToVideo: 'テキストから動画',
     navImageToVideo: '画像から動画',
     navTextToImage: 'テキストから画像',
     navMyCreations: 'マイ作品',
@@ -499,7 +499,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: 'マイ作品',
   },
   ko: {
-    navTextToVideo: '텍스트 투 비디오 (15초 자동)',
+    navTextToVideo: '텍스트 투 비디오',
     navImageToVideo: '이미지 투 비디오',
     navTextToImage: '텍스트 투 이미지',
     navMyCreations: '내 작품',
@@ -524,7 +524,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     creationsTitle: '내 작품',
   },
   sd: {
-    navTextToVideo: 'ٽيڪسٽ کان وڊيو (15s آٽو)',
+    navTextToVideo: 'ٽيڪسٽ کان وڊيو',
     navImageToVideo: 'تصوير کان وڊيو',
     navLipSync: 'AI لپ سنڪ / ڳائڻي تصوير',
     navTextToImage: 'ٽيڪسٽ کان تصوير',
@@ -553,7 +553,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'تيار ڪندڙ Jatt Official',
   },
   ta: {
-    navTextToVideo: 'உரையிலிருந்து வீடியோ (15s)',
+    navTextToVideo: 'உரையிலிருந்து வீடியோ',
     navImageToVideo: 'படத்திலிருந்து வீடியோ',
     navLipSync: 'AI லிப்-சிங்க் / பேசும் படம்',
     navTextToImage: 'உரையிலிருந்து படம்',
@@ -582,7 +582,7 @@ const TRANSLATIONS: Record<LanguageCode, Partial<UIStrings>> = {
     footerCredit: 'உருவாக்கியது Jatt Official',
   },
   te: {
-    navTextToVideo: 'టెక్స్ట్ నుండి వీడియో (15s)',
+    navTextToVideo: 'టెక్స్ట్ నుండి వీడియో',
     navImageToVideo: 'చిత్రం నుండి వీడియో',
     navLipSync: 'AI లిప్-సింక్ / మాట్లాడే ఫోటో',
     navTextToImage: 'టెక్స్ట్ నుండి చిత్రం',

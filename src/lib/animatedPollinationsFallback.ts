@@ -205,7 +205,7 @@ export async function renderAnimatedPollinationsFallback(
   } = params;
 
   const { width, height } = getDimensions(aspectRatio, quality);
-  const totalSeconds = duration === '5s' ? 5 : duration === '10s' ? 10 : 15;
+  const totalSeconds = duration === '5s' ? 5 : 15;
 
   const cleanupUrls: string[] = [];
   let keyframes: HTMLImageElement[] = [];

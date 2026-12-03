@@ -690,7 +690,7 @@ export default function App() {
     const isExpired = subscriptionRef.current.planStatus === 'expired';
     setErrorMessage(
       isExpired
-        ? 'Your 1-Month Pro Plan has expired. Please renew for Rs. 300 to unlock 10s, 15s & 4K.'
+        ? 'Your 1-Month Pro Plan has expired. Please renew for Rs. 300/mo to unlock unlimited 5s, 10-Minute (10m) & 4K videos.'
         : PRO_DURATION_LOCKED_MESSAGE
     );
     setPaymentModalReason(isExpired ? 'expired' : 'pro-duration');
@@ -715,7 +715,7 @@ export default function App() {
       const adminVipNow = isAdminVip && Boolean(current.isAdminVip);
       const proActive = adminVipNow || isProCurrentlyActive(current);
 
-      if (!proActive && kind === 'video' && (requestedDuration === '10s' || requestedDuration === '15s')) {
+      if (!proActive && kind === 'video' && requestedDuration !== '5s') {
         openProDurationModal();
         return false;
       }
@@ -1675,7 +1675,7 @@ export default function App() {
     }
 
     if (lifetimeSubTab === 'generate-image') {
-      startTimer('Starting Jatt Lifetime Free Image Engine (zero API keys)...');
+      startTimer('Starting Jatt AI Image Engine...');
       try {
         const result = await generateLifetimeFreeImage({
           prompt: trimmedPrompt,
@@ -1714,7 +1714,7 @@ export default function App() {
           void speakVoiceConfirmation(voiceLanguageId, 'generationSuccess');
         }
       } catch (err) {
-        reportSafeError(err, 'Lifetime Free image generation failed.');
+        reportSafeError(err, 'AI Motion Studio image generation failed.');
       } finally {
         stopTimer();
         setProgress({ active: false, percent: 0, statusMessage: '', elapsedSeconds: 0 });
@@ -1722,7 +1722,7 @@ export default function App() {
       return;
     }
 
-    startTimer('Starting 100% Free Client-Side Video & Motion Studio...');
+    startTimer('Starting Jatt AI Motion Studio...');
     try {
       const rendered = await renderLifetimeFreeVideo({
         prompt: trimmedPrompt,
@@ -2226,8 +2226,9 @@ export default function App() {
     setAspectRatio(item.aspectRatio ?? '16:9');
     setStylePreset(item.style ?? 'cinematic');
     if (item.duration) {
+      const proUnlocked = isAdminVip || isProCurrentlyActive(subscriptionRef.current);
       setDuration(
-        isAdminVip || isProCurrentlyActive(subscriptionRef.current) ? item.duration : '5s'
+        proUnlocked && item.duration !== '5s' ? '10m' : '5s'
       );
     }
     if (item.cameraMotion) setCameraMotion(item.cameraMotion);
@@ -2529,7 +2530,6 @@ export default function App() {
                     }
                     freeQuotaRemaining={subscription.credits}
                     freeQuotaTotal={subscription.dailyFreeTotal}
-                    isDayOne={subscription.isDayOne}
                     onProDurationBlocked={openProDurationModal}
                     onSecurityAlert={(msg) => setErrorMessage(redactSecrets(msg))}
                     isGenerating={progress.active}
