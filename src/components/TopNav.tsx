@@ -140,7 +140,7 @@ export function TopNav({
                 title="Redeem 1-Time Pro Code or Unlock Admin Master Access"
               >
                 <KeyRound className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
-                <span>Admin &amp; Redeem Code</span>
+                <span>Admin / Redeem Code</span>
               </button>
 
               {isProActive ? (

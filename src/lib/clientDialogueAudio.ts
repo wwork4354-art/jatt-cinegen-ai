@@ -53,6 +53,18 @@ export function resolveClientAiKeys(overrides?: {
   };
 }
 
+function hasUnwantedLatinWords(text: string): boolean {
+  return /\b[a-zA-Z]{2,}\b/.test(text);
+}
+
+function stripResidualLatinWords(text: string): string {
+  return text
+    .replace(/\b[a-zA-Z0-9_]{2,}\b/g, ' ')
+    .replace(/[A-Za-z]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function needsDialectScriptAdaptation(
   text: string,
   profile: VoiceDialectProfile
@@ -60,20 +72,33 @@ export function needsDialectScriptAdaptation(
   const clean = text.trim();
   if (!clean) return profile.id !== 'en';
   if (profile.id === 'en') return false;
+  if (hasUnwantedLatinWords(clean)) return true;
   if (profile.requiredScriptPattern) {
     return !profile.requiredScriptPattern.test(clean);
   }
   return !/[^\x20-\x7E\r\n\t]/.test(clean);
 }
 
-function isValidAdaptedOutput(text: string, profile: VoiceDialectProfile): boolean {
-  const clean = text.trim();
-  if (!clean) return false;
-  if (profile.id === 'en') return true;
-  if (profile.requiredScriptPattern) {
-    return profile.requiredScriptPattern.test(clean);
+function normalizeValidAdaptedOutput(text: string, profile: VoiceDialectProfile): string | null {
+  const clean = text.trim().replace(/^["'“”]+|["'“”]+$/g, '');
+  if (!clean) return null;
+  if (profile.id === 'en') return clean;
+
+  const hasRequiredScript = profile.requiredScriptPattern
+    ? profile.requiredScriptPattern.test(clean)
+    : /[^\x20-\x7E\r\n\t]/.test(clean);
+  if (!hasRequiredScript) return null;
+
+  if (!hasUnwantedLatinWords(clean)) {
+    return clean;
   }
-  return /[^\x20-\x7E\r\n\t]/.test(clean);
+
+  const stripped = stripResidualLatinWords(clean);
+  if (!stripped || stripped.length < 4) return null;
+  const stillHasScript = profile.requiredScriptPattern
+    ? profile.requiredScriptPattern.test(stripped)
+    : /[^\x20-\x7E\r\n\t]/.test(stripped);
+  return stillHasScript && !hasUnwantedLatinWords(stripped) ? stripped : null;
 }
 
 /**
@@ -107,11 +132,11 @@ export async function adaptDialogueClientSide(params: {
   }
 
   const keys = resolveClientAiKeys(params);
-  const systemPrompt = `You are a native ${profile.englishName} voiceover & dialogue writer. ${profile.dialectAdaptationRule} Return ONLY the spoken dialogue line ready for voice playback in ${profile.scriptName}, with zero English words, no quotes, no stage directions, and no markdown.`;
+  const systemPrompt = `You are a native ${profile.englishName} voiceover & dialogue writer. ${profile.dialectAdaptationRule} CRITICAL: Write 100% purely in ${profile.scriptName}. Transliterate every name or word phonetically into ${profile.scriptName} — NEVER output a single English or Latin letter (A-Z), no quotes, no stage directions, and no markdown.`;
   const userPrompt =
     extracted.mode === 'scene-narration'
-      ? `Based on this video scene prompt, write ONE short natural spoken character dialogue (8 to 20 words) strictly in ${profile.englishName} (${profile.scriptName}) fitting the scene. Never output English: ${rawScript || params.rawPrompt}`
-      : `Adapt/translate this dialogue strictly into ${profile.englishName} (${profile.scriptName}). Never output English: ${rawScript}`;
+      ? `Based on this video scene prompt, write ONE short natural spoken character dialogue (8 to 20 words) strictly in ${profile.englishName} (${profile.scriptName}). Never output any English/Latin word: ${rawScript || params.rawPrompt}`
+      : `Adapt/translate this dialogue strictly into ${profile.englishName} (${profile.scriptName}). Never output any English/Latin word: ${rawScript}`;
 
   // 1. Client-side Gemini API (VITE_GEMINI_API_KEY / Vault)
   if (keys.geminiKey) {
@@ -141,11 +166,12 @@ export async function adaptDialogueClientSide(params: {
         const json = (await res.json()) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
         };
-        const candidate = (json.candidates?.[0]?.content?.parts?.[0]?.text ?? '')
-          .trim()
-          .replace(/^["'“”]+|["'“”]+$/g, '');
-        if (isValidAdaptedOutput(candidate, profile)) {
-          return { adaptedText: candidate, provider: 'client-gemini' };
+        const validated = normalizeValidAdaptedOutput(
+          json.candidates?.[0]?.content?.parts?.[0]?.text ?? '',
+          profile
+        );
+        if (validated) {
+          return { adaptedText: validated, provider: 'client-gemini' };
         }
       }
     } catch {
@@ -187,11 +213,12 @@ export async function adaptDialogueClientSide(params: {
           const data = (await res.json()) as {
             choices?: Array<{ message?: { content?: string } }>;
           };
-          const candidate = (data.choices?.[0]?.message?.content ?? '')
-            .trim()
-            .replace(/^["'“”]+|["'“”]+$/g, '');
-          if (isValidAdaptedOutput(candidate, profile)) {
-            return { adaptedText: candidate, provider: 'client-openrouter' };
+          const validated = normalizeValidAdaptedOutput(
+            data.choices?.[0]?.message?.content ?? '',
+            profile
+          );
+          if (validated) {
+            return { adaptedText: validated, provider: 'client-openrouter' };
           }
         }
       } catch {
@@ -227,11 +254,12 @@ export async function adaptDialogueClientSide(params: {
         const data = (await res.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
         };
-        const candidate = (data.choices?.[0]?.message?.content ?? '')
-          .trim()
-          .replace(/^["'“”]+|["'“”]+$/g, '');
-        if (isValidAdaptedOutput(candidate, profile)) {
-          return { adaptedText: candidate, provider: 'client-groq' };
+        const validated = normalizeValidAdaptedOutput(
+          data.choices?.[0]?.message?.content ?? '',
+          profile
+        );
+        if (validated) {
+          return { adaptedText: validated, provider: 'client-groq' };
         }
       }
     } catch {
@@ -256,8 +284,9 @@ export async function adaptDialogueClientSide(params: {
             .map((row) => (Array.isArray(row) && typeof row[0] === 'string' ? row[0] : ''))
             .join('')
             .trim();
-          if (isValidAdaptedOutput(segments, profile)) {
-            return { adaptedText: segments, provider: 'client-gtx' };
+          const validated = normalizeValidAdaptedOutput(segments, profile);
+          if (validated) {
+            return { adaptedText: validated, provider: 'client-gtx' };
           }
         }
       }
@@ -288,12 +317,18 @@ export async function synthesizeGeminiClientTtsAudio(params: {
   if (!keys.geminiKey) return null;
 
   const profile = resolveVoiceDialectProfile(params.voiceLanguageId || 'en');
-  try {
+  const endpoint =
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent';
+
+  const runRequest = async (includeMetadata: boolean): Promise<string | null> => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 14000);
-    const res = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent',
-      {
+    try {
+      const part: Record<string, unknown> = { text: cleanText };
+      if (includeMetadata) {
+        part.speechMetadata = { style: profile.geminiVoiceStyle };
+      }
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -301,19 +336,7 @@ export async function synthesizeGeminiClientTtsAudio(params: {
         },
         signal: controller.signal,
         body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: cleanText,
-                  speechMetadata: {
-                    style: profile.geminiVoiceStyle,
-                  },
-                },
-              ],
-            },
-          ],
+          contents: [{ role: 'user', parts: [part] }],
           generationConfig: {
             responseModalities: ['AUDIO'],
             speechConfig: {
@@ -325,28 +348,42 @@ export async function synthesizeGeminiClientTtsAudio(params: {
             },
           },
         }),
-      }
-    );
-    window.clearTimeout(timer);
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> };
-      }>;
-    };
-    const inline = json.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-    if (!inline?.data) return null;
-    const mime = inline.mimeType || 'audio/wav';
-    return `data:${mime};base64,${inline.data}`;
-  } catch {
-    return null;
-  }
+      });
+      window.clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> };
+        }>;
+      };
+      const inline = json.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      if (!inline?.data) return null;
+      const mime = inline.mimeType || 'audio/wav';
+      return `data:${mime};base64,${inline.data}`;
+    } catch {
+      window.clearTimeout(timer);
+      return null;
+    }
+  };
+
+  return (await runRequest(true)) ?? (await runRequest(false));
 }
+
+const STRICT_SOUTH_ASIAN_VOICE_LANGS = new Set([
+  'ur-pk',
+  'ur-in',
+  'ur',
+  'pa-in',
+  'pa-pk',
+  'pa',
+  'hi-in',
+  'hi',
+]);
 
 /**
  * Selects ONLY a South Asian / matching regional SpeechSynthesisVoice.
- * Strictly blocks all en-US / en-GB / English voices whenever a non-English language is selected.
- * Returns null if no eligible non-English voice is installed in the browser.
+ * Strictly blocks all en-US / en-GB / foreign voices whenever a non-English language is selected.
+ * Returns null if no eligible ur-PK / pa-IN / hi-IN / regional voice is installed in the browser.
  */
 export function findStrictSouthAsianSpeechVoice(
   voices: SpeechSynthesisVoice[],
@@ -369,16 +406,47 @@ export function findStrictSouthAsianSpeechVoice(
   );
   if (eligible.length === 0) return null;
 
+  const isStrictSouthAsianGroup =
+    profile.id === 'pa-FSD' ||
+    profile.id === 'pa-PK' ||
+    profile.id === 'pa-IN' ||
+    profile.id === 'ur' ||
+    profile.id === 'skr';
+
+  if (isStrictSouthAsianGroup) {
+    const southAsianOnly = eligible.filter((v) => {
+      const normalizedLang = v.lang.toLowerCase().replace('_', '-').trim();
+      return (
+        STRICT_SOUTH_ASIAN_VOICE_LANGS.has(normalizedLang) ||
+        normalizedLang.startsWith('ur-') ||
+        normalizedLang.startsWith('pa-') ||
+        normalizedLang.startsWith('hi-')
+      );
+    });
+    if (southAsianOnly.length === 0) return null;
+
+    const order =
+      profile.id === 'pa-IN'
+        ? ['pa-in', 'pa', 'hi-in', 'hi', 'ur-pk', 'ur-in', 'ur']
+        : ['ur-pk', 'ur-in', 'ur', 'pa-pk', 'pa-in', 'pa', 'hi-in', 'hi'];
+
+    for (const code of order) {
+      const exact = southAsianOnly.find(
+        (v) => v.lang.toLowerCase().replace('_', '-') === code
+      );
+      if (exact) return exact;
+      const prefix = southAsianOnly.find((v) =>
+        v.lang.toLowerCase().replace('_', '-').startsWith(code)
+      );
+      if (prefix) return prefix;
+    }
+    return southAsianOnly[0] ?? null;
+  }
+
   const hasShahmukhi = Boolean(spokenText && /[\u0600-\u06FF]/.test(spokenText));
   const hasGurmukhi = Boolean(spokenText && /[\u0A00-\u0A7F]/.test(spokenText));
 
   const priorityCodes: string[] = (() => {
-    if (profile.id === 'pa-FSD' || profile.id === 'pa-PK' || profile.id === 'skr' || profile.id === 'ur') {
-      return ['ur-pk', 'ur-in', 'ur', 'pa-pk', 'pa-in', 'pa', 'hi-in', 'hi'];
-    }
-    if (profile.id === 'pa-IN' || hasGurmukhi) {
-      return ['pa-in', 'pa', 'hi-in', 'hi', 'ur-pk', 'ur'];
-    }
     if (profile.id === 'ps') {
       return ['ps', 'ps-af', 'ps-pk', 'fa-ir', 'fa', 'ur-pk', 'ur'];
     }
@@ -387,6 +455,9 @@ export function findStrictSouthAsianSpeechVoice(
     }
     if (profile.id === 'hi') {
       return ['hi-in', 'hi', 'pa-in', 'ur-pk', 'ur'];
+    }
+    if (hasGurmukhi) {
+      return ['pa-in', 'pa', 'hi-in', 'ur-pk'];
     }
     if (hasShahmukhi) {
       return ['ur-pk', 'ur', 'pa-in', 'hi-in'];
@@ -405,9 +476,15 @@ export function findStrictSouthAsianSpeechVoice(
     if (prefixMatch) return prefixMatch;
   }
 
-  // Match by South Asian language name if OS uses non-standard locale tags
-  const nameHint = eligible.find((v) =>
-    /\b(urdu|punjabi|hindi|saraiki|pashto|bengali|bangla|pakistan|india)\b/i.test(v.name)
-  );
+  // Only match by name if the voice's own locale tag isn't a non-matching foreign language
+  const expectedLangPrefix = profile.speechCode.toLowerCase().split('-')[0];
+  const nameHint = eligible.find((v) => {
+    const vLangPrefix = v.lang.toLowerCase().replace('_', '-').split('-')[0];
+    const langMatchesOrNeutral = !vLangPrefix || vLangPrefix === expectedLangPrefix || ['ur', 'pa', 'hi'].includes(vLangPrefix);
+    return (
+      langMatchesOrNeutral &&
+      /\b(urdu|punjabi|hindi|saraiki|pashto|bengali|bangla|pakistan|india)\b/i.test(v.name)
+    );
+  });
   return nameHint ?? null;
 }

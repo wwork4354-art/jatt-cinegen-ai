@@ -13,7 +13,7 @@ const LOCKOUT_DURATION_SECONDS = 24 * 60 * 60; // 24 hours
 
 const VAULT_SALT = 'jatt-cinegen-vault-v1';
 const EXPECTED_SHA256_HEX =
-  'c834dde52438192b9bd34c48a528f092538f7dae22411091f31f527cc24943a6';
+  'c21116d17961424a60b0e2a58445e0bee2c5d2cc3a7a00a56471d376eb0eae44';
 
 async function verifyMasterPasswordSha256(password: string): Promise<boolean> {
   if (typeof window === 'undefined' || !window.crypto?.subtle) return false;
@@ -286,7 +286,7 @@ export function AdminVaultPromptModal({
                 Master Admin Lock
               </h2>
               <p className="text-[11px] text-slate-400">
-                Enter case-sensitive Master Password to unlock Admin Unlimited, 11 API Keys &amp; Payment Approvals
+                Enter Master Admin Code to unlock lifetime unlimited 10-Minute (10m) Pro access, Admin Code Generator &amp; 11 API Keys
               </p>
             </div>
           </div>

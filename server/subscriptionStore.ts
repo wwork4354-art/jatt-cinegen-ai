@@ -1166,6 +1166,33 @@ export function createAdminVoucher(
   return { ok: true, voucher };
 }
 
+export async function createAdminVoucherWithSupabaseSync(
+  note?: string,
+  customCodeRaw?: string
+): Promise<{
+  ok: boolean;
+  voucher?: ActivationVoucherRecord;
+  error?: string;
+}> {
+  const result = createAdminVoucher(note, customCodeRaw);
+  if (result.ok && result.voucher) {
+    await syncRecordToSupabase(
+      'jatt_vouchers',
+      {
+        code: result.voucher.code,
+        duration_days: result.voucher.durationDays,
+        amount_pkr: result.voucher.amountPkr,
+        status: result.voucher.status,
+        created_at: result.voucher.createdAt,
+        locked_device_id: null,
+        note: result.voucher.note ?? null,
+      },
+      'code'
+    );
+  }
+  return result;
+}
+
 export function approvePaymentRequest(
   paymentId: string
 ): {
@@ -1401,7 +1428,33 @@ export async function redeemVoucherCodeWithSupabaseCheck(
     }
   }
 
-  return redeemVoucherCode(codeRaw, clientIdRaw, deviceFingerprintRaw, clientBoundDeviceIdRaw);
+  const res = redeemVoucherCode(
+    codeRaw,
+    clientIdRaw,
+    deviceFingerprintRaw,
+    clientBoundDeviceIdRaw
+  );
+  if (res.ok) {
+    const updatedVoucher = store.vouchers.find((v) => v.code === code);
+    if (updatedVoucher) {
+      await syncRecordToSupabase(
+        'jatt_vouchers',
+        {
+          code: updatedVoucher.code,
+          duration_days: updatedVoucher.durationDays,
+          amount_pkr: updatedVoucher.amountPkr,
+          status: updatedVoucher.status,
+          created_at: updatedVoucher.createdAt,
+          redeemed_at: updatedVoucher.redeemedAt,
+          redeemed_by_client_id: updatedVoucher.redeemedByClientId,
+          redeemed_by_device_fingerprint: updatedVoucher.redeemedByDeviceFingerprint,
+          locked_device_id: updatedVoucher.lockedDeviceId,
+        },
+        'code'
+      );
+    }
+  }
+  return res;
 }
 
 function cleanApiKeyValue(raw: unknown): string {

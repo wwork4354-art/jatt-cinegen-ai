@@ -17,10 +17,10 @@ export const PRO_DURATION_LOCKED_MESSAGE =
   '10-Minute (10m) videos sirf Pro plan (Rs. 300/mo) ke liye hain! Free users rozana 2 videos (5s) bana sakte hain.';
 
 export const CODE_LOCKED_OTHER_DEVICE_MESSAGE =
-  'This code has already been USED and is locked to another device. Please purchase your own Rs. 300 plan to get a new code.';
+  'Code already used — locked to another device. Please purchase your own Rs. 300 plan to get a new code.';
 
 export const CODE_ALREADY_USED_MESSAGE =
-  'This activation code has already been USED (one-time use only) and cannot be redeemed again.';
+  'Code already used — this single-use code cannot be redeemed again.';
 
 export type PaymentMethod = 'jazzcash' | 'easypaisa' | 'nayapay';
 export type SubscriptionPlanStatus = 'trial' | 'pro' | 'expired';

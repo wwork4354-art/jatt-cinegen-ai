@@ -40,7 +40,7 @@ import {
 import {
   approvePaymentRequest,
   consumeGenerationQuota,
-  createAdminVoucher,
+  createAdminVoucherWithSupabaseSync,
   expireClientSubscriptionOnServer,
   extractTokenFromHeaders,
   getAdminEngineKeys,
@@ -141,31 +141,48 @@ async function adaptSpokenLineForDialect(params: {
     return isNonEnglish ? getLocalizedFallbackSpeech(profile.id) : trimmed;
   }
 
+  const hasLatinWords = /\b[a-zA-Z]{2,}\b/.test(trimmed);
   const hasNonAscii = /[^\x20-\x7E\r\n\t]/.test(trimmed);
   const alreadyMatchesTargetScript = profile.requiredScriptPattern
-    ? profile.requiredScriptPattern.test(trimmed)
+    ? profile.requiredScriptPattern.test(trimmed) && !hasLatinWords
     : !hasNonAscii;
 
   if (!isNonEnglish && alreadyMatchesTargetScript) {
+    return trimmed;
+  }
+  if (isNonEnglish && alreadyMatchesTargetScript) {
     return trimmed;
   }
   if (profile.id === 'en' && !hasNonAscii) {
     return trimmed;
   }
 
-  const systemPrompt = `You are a native ${profile.englishName} voiceover & dialogue writer. ${profile.dialectAdaptationRule} Return ONLY the spoken dialogue line ready for text-to-speech in ${profile.scriptName}, with zero English words, no quotes, no stage directions, no camera notes, and no markdown.`;
+  const systemPrompt = `You are a native ${profile.englishName} voiceover & dialogue writer. ${profile.dialectAdaptationRule} CRITICAL: Write 100% purely in ${profile.scriptName}. Transliterate every name or word phonetically into ${profile.scriptName} — NEVER output a single English or Latin letter (A-Z), no quotes, no stage directions, no camera notes, and no markdown.`;
   const userPrompt =
     extractionMode === 'scene-narration' && isNonEnglish
-      ? `Based on this video scene description, write ONE short, expressive spoken line / character dialogue (8 to 20 words) strictly in ${profile.englishName} (${profile.scriptName}) matching the mood and action. Never output English: ${trimmed}`
-      : `Adapt/translate this spoken line strictly into ${profile.englishName} (${profile.scriptName}). Never output English: ${trimmed}`;
+      ? `Based on this video scene description, write ONE short, expressive spoken line / character dialogue (8 to 20 words) strictly in ${profile.englishName} (${profile.scriptName}) matching the mood and action. Never output any English/Latin word: ${trimmed}`
+      : `Adapt/translate this spoken line strictly into ${profile.englishName} (${profile.scriptName}). Never output any English/Latin word: ${trimmed}`;
 
-  const isValidDialectCandidate = (text: string): boolean => {
-    const clean = text.trim();
-    if (!clean) return false;
-    if (isNonEnglish && profile.requiredScriptPattern && !profile.requiredScriptPattern.test(clean)) {
-      return false;
-    }
-    return true;
+  const normalizeDialectCandidate = (text: string): string | null => {
+    const clean = text.trim().replace(/^["'“”]+|["'“”]+$/g, '');
+    if (!clean) return null;
+    if (!isNonEnglish) return clean;
+    const hasScript = profile.requiredScriptPattern
+      ? profile.requiredScriptPattern.test(clean)
+      : /[^\x20-\x7E\r\n\t]/.test(clean);
+    if (!hasScript) return null;
+    if (!/\b[a-zA-Z]{2,}\b/.test(clean)) return clean;
+
+    const stripped = clean
+      .replace(/\b[a-zA-Z0-9_]{2,}\b/g, ' ')
+      .replace(/[A-Za-z]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!stripped || stripped.length < 4) return null;
+    const stillHasScript = profile.requiredScriptPattern
+      ? profile.requiredScriptPattern.test(stripped)
+      : /[^\x20-\x7E\r\n\t]/.test(stripped);
+    return stillHasScript && !/\b[a-zA-Z]{2,}\b/.test(stripped) ? stripped : null;
   };
 
   const resolvedGeminiKey = resolveServerApiKey(
@@ -185,8 +202,8 @@ async function adaptSpokenLineForDialect(params: {
           systemInstruction: systemPrompt,
         },
       });
-      const candidate = (response.text ?? '').trim().replace(/^["'“”]+|["'“”]+$/g, '');
-      if (isValidDialectCandidate(candidate)) return candidate;
+      const candidate = normalizeDialectCandidate(response.text ?? '');
+      if (candidate) return candidate;
     } catch {
       // Fall through to secondary LLMs or Google Translate fallback
     }
@@ -202,14 +219,15 @@ async function adaptSpokenLineForDialect(params: {
   );
   if (resolvedGroqKey) {
     try {
-      const candidate = await enhancePromptWithGroq({
+      const rawGroq = await enhancePromptWithGroq({
         groqKey: resolvedGroqKey,
         systemPrompt,
         userPrompt,
         maxTokens: 180,
         temperature: 0.35,
       });
-      if (isValidDialectCandidate(candidate)) return candidate;
+      const candidate = normalizeDialectCandidate(rawGroq);
+      if (candidate) return candidate;
     } catch {
       // Fall through
     }
@@ -223,14 +241,15 @@ async function adaptSpokenLineForDialect(params: {
   );
   if (resolvedOpenRouterKey) {
     try {
-      const candidate = await enhancePromptWithOpenRouter({
+      const rawOr = await enhancePromptWithOpenRouter({
         openRouterKey: resolvedOpenRouterKey,
         systemPrompt,
         userPrompt,
         maxTokens: 180,
         temperature: 0.35,
       });
-      if (isValidDialectCandidate(candidate)) return candidate;
+      const candidate = normalizeDialectCandidate(rawOr);
+      if (candidate) return candidate;
     } catch {
       // Fall through
     }
@@ -244,14 +263,15 @@ async function adaptSpokenLineForDialect(params: {
   );
   if (resolvedTogetherKey) {
     try {
-      const candidate = await enhancePromptWithTogetherAi({
+      const rawTogether = await enhancePromptWithTogetherAi({
         togetherKey: resolvedTogetherKey,
         systemPrompt,
         userPrompt,
         maxTokens: 180,
         temperature: 0.35,
       });
-      if (isValidDialectCandidate(candidate)) return candidate;
+      const candidate = normalizeDialectCandidate(rawTogether);
+      if (candidate) return candidate;
     } catch {
       // Fall through
     }
@@ -273,10 +293,9 @@ async function adaptSpokenLineForDialect(params: {
           .map((row) => (Array.isArray(row) && typeof row[0] === 'string' ? row[0] : ''))
           .join('')
           .trim();
-        if (segments) {
-          if (!isNonEnglish || !profile.requiredScriptPattern || profile.requiredScriptPattern.test(segments)) {
-            return segments;
-          }
+        const candidate = normalizeDialectCandidate(segments);
+        if (candidate) {
+          return candidate;
         }
       }
     }
@@ -286,9 +305,9 @@ async function adaptSpokenLineForDialect(params: {
 
   // Strictly disable English narrator fallback when any non-English language is selected
   if (isNonEnglish) {
-    if (profile.requiredScriptPattern && !profile.requiredScriptPattern.test(trimmed)) {
-      return getLocalizedFallbackSpeech(profile.id);
-    }
+    const validatedInput = normalizeDialectCandidate(trimmed);
+    if (validatedInput) return validatedInput;
+    return getLocalizedFallbackSpeech(profile.id);
   }
 
   return trimmed;
@@ -543,7 +562,7 @@ async function startServer() {
 
   const ADMIN_VAULT_SALT = 'jatt-cinegen-vault-v1';
   const DEFAULT_ADMIN_SHA256_HEX =
-    'c834dde52438192b9bd34c48a528f092538f7dae22411091f31f527cc24943a6';
+    'c21116d17961424a60b0e2a58445e0bee2c5d2cc3a7a00a56471d376eb0eae44';
   const ADMIN_MAX_FAILED_ATTEMPTS = 3;
   const ADMIN_LOCKOUT_MS = 24 * 60 * 60 * 1000;
   const adminAttemptTrackers = new Map<string, { attempts: number; lockedUntil: number }>();
@@ -931,11 +950,11 @@ async function startServer() {
     res.json({ valid: true, subscription });
   });
 
-  app.post('/api/admin/vouchers/generate', requireAdminAuth, (req, res) => {
+  app.post('/api/admin/vouchers/generate', requireAdminAuth, async (req, res) => {
     const body = (req.body || {}) as { note?: unknown; customCode?: unknown };
     const note = typeof body.note === 'string' ? body.note : undefined;
     const customCode = typeof body.customCode === 'string' ? body.customCode : undefined;
-    const result = createAdminVoucher(note, customCode);
+    const result = await createAdminVoucherWithSupabaseSync(note, customCode);
     if (!result.ok || !result.voucher) {
       res.status(400).json({ error: result.error || 'Could not create voucher code.' });
       return;
@@ -2196,9 +2215,12 @@ async function startServer() {
       }
 
       // Adapt/translate dialogue/narration strictly into the user's selected language & dialect
+      const rawHasUnwantedLatin = /\b[a-zA-Z]{2,}\b/.test(rawScript);
       const adaptedText =
         adaptToLanguage === false &&
-        (profile.id === 'en' || !profile.requiredScriptPattern || profile.requiredScriptPattern.test(rawScript))
+        (profile.id === 'en' ||
+          (!rawHasUnwantedLatin &&
+            (!profile.requiredScriptPattern || profile.requiredScriptPattern.test(rawScript))))
           ? rawScript
           : await adaptSpokenLineForDialect({
               script: rawScript,
@@ -2288,7 +2310,7 @@ async function startServer() {
             : profile.id === 'bal'
             ? ['ur', 'fa', 'hi']
             : hasShahmukhiScript || profile.id === 'pa-PK' || profile.id === 'pa-FSD' || profile.id === 'skr' || profile.id === 'ur'
-            ? ['ur', 'pa', 'hi']
+            ? ['ur', 'hi']
             : hasGurmukhiScript || profile.id === 'pa-IN'
             ? ['pa', 'hi', 'ur']
             : profile.id === 'hi'

@@ -552,12 +552,12 @@ export function AdminPaymentApprovalModal({
 
         {activeTab === 'payments' ? (
           <div className="space-y-5">
-            {/* Section 1: Generate 30-Day Activation Voucher Code */}
+            {/* Section 1: Admin Code Generator (One-Time Device-Locked Codes) */}
             <div className="rounded-xl border border-white/10 bg-[#07090E] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-white">
                   <Ticket className="h-4 w-4 text-cyan-400" />
-                  <span>30-Day User Activation Code Generator (One-Time Use)</span>
+                  <span>Admin Code Generator (Single-Use · Device-Locked)</span>
                 </div>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {vouchers.filter((v) => v.status === 'active').length} unused
@@ -580,7 +580,7 @@ export function AdminPaymentApprovalModal({
                   className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors shrink-0 disabled:opacity-50"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>{isGeneratingVoucher ? 'Generating...' : 'Generate 30-Day User Code'}</span>
+                  <span>{isGeneratingVoucher ? 'Generating...' : 'Generate New User Code'}</span>
                 </button>
               </div>
 

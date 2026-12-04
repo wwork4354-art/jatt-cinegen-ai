@@ -249,6 +249,14 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
     // 3. NEVER fall back to en-US/en-GB Web Speech! Use /api/tts-audio or client Gemini Audio API
     try {
       const keys = resolveClientAiKeys();
+      const hasShahmukhiScript = /[\u0600-\u06FF]/.test(spokenText);
+      const resolvedTtsLang =
+        (voiceProfile.id === 'pa-PK' ||
+          voiceProfile.id === 'pa-FSD' ||
+          hasShahmukhiScript) &&
+        voiceProfile.gtxTranslateCode === 'pa'
+          ? 'ur'
+          : voiceProfile.gtxTranslateCode;
       const res = await fetch('/api/tts-audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -257,7 +265,7 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
           rawPrompt: spokenText.slice(0, 600),
           explicitDialogue: spokenText.slice(0, 600),
           voiceLanguageId: voiceProfile.id,
-          languageCode: voiceProfile.gtxTranslateCode,
+          languageCode: resolvedTtsLang,
           adaptToLanguage: true,
           geminiKey: keys.geminiKey || undefined,
           openRouterKey: keys.openRouterKey || undefined,

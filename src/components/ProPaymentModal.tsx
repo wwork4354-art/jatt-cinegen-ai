@@ -263,7 +263,7 @@ export function ProPaymentModal({
       };
 
       if (!res.ok || !data.ok || !data.subscription) {
-        setErrorMsg(data.error || 'Invalid or already USED activation code.');
+        setErrorMsg(data.error || 'Code already used or invalid activation code.');
         return;
       }
 
@@ -332,14 +332,29 @@ export function ProPaymentModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close payment modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenAdminLogin && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAdminLogin();
+                }}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-400/25 transition-colors whitespace-nowrap"
+              >
+                <KeyRound className="h-3 w-3 text-amber-300" />
+                <span>Admin / Redeem Code</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close payment modal"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Context Banner */}
@@ -488,7 +503,7 @@ export function ProPaymentModal({
               className="flex items-center gap-2 text-xs font-bold text-cyan-200"
             >
               <KeyRound className="h-4 w-4 text-cyan-400 shrink-0" />
-              <span>Admin &amp; Redeem Code · Already Paid? Enter 1-Time Code</span>
+              <span>Admin / Redeem Code · Already Paid? Enter 1-Time Code</span>
             </label>
             {onOpenAdminLogin && (
               <button
@@ -500,7 +515,7 @@ export function ProPaymentModal({
                 className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-400/25 transition-colors"
               >
                 <Crown className="h-3 w-3 text-amber-300" />
-                <span>Admin Master Access</span>
+                <span>Admin Unlock</span>
               </button>
             )}
           </div>
