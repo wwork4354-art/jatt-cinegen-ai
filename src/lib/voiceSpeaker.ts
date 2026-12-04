@@ -248,7 +248,9 @@ export async function speakVoiceConfirmation(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text: text.slice(0, 260),
+        voiceLanguageId: voiceLang.id,
         languageCode: resolvedTtsLang,
+        adaptToLanguage: typeof phraseOrText !== 'string',
       }),
     });
     if (token !== speakGenerationToken) return;

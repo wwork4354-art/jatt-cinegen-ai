@@ -808,6 +808,7 @@ function startWebAudioSynthTrack(
 
 export async function renderLifetimeFreeVideo(params: {
   prompt: string;
+  voiceoverScript?: string;
   captionText: string;
   aspectRatio: AspectRatio;
   style: StylePresetId;
@@ -818,14 +819,19 @@ export async function renderLifetimeFreeVideo(params: {
   captionStyle: LifetimeCaptionStyle;
   soundtrackMood: LifetimeSoundtrackMood;
   keyframeSource: LifetimeKeyframeSource;
+  voiceLanguageId?: string;
   voiceLanguageCode?: string;
   voiceoverEnabled?: boolean;
   backgroundMusicFile?: File | null;
+  geminiKey?: string;
+  groqKey?: string;
+  openRouterKey?: string;
   onFrameCanvas?: (sourceCanvas: HTMLCanvasElement) => void;
   onProgress: (percent: number, statusMessage: string, remainingSeconds?: number) => void;
 }): Promise<LifetimeVideoResult> {
   const {
     prompt,
+    voiceoverScript,
     captionText,
     aspectRatio,
     style,
@@ -836,9 +842,13 @@ export async function renderLifetimeFreeVideo(params: {
     captionStyle,
     soundtrackMood,
     keyframeSource,
+    voiceLanguageId,
     voiceLanguageCode = 'en',
     voiceoverEnabled = false,
     backgroundMusicFile = null,
+    geminiKey,
+    groqKey,
+    openRouterKey,
     onFrameCanvas,
     onProgress,
   } = params;
@@ -930,11 +940,16 @@ export async function renderLifetimeFreeVideo(params: {
   try {
     const soundtrack = await generateUnifiedVideoSoundtrack({
       prompt,
+      voiceoverScript,
       durationSeconds: totalSeconds,
+      voiceLanguageId: voiceLanguageId || voiceLanguageCode,
       voiceLanguageCode,
       voiceoverEnabled,
       backgroundMusicFile,
       style,
+      geminiKey,
+      groqKey,
+      openRouterKey,
     });
     soundtrackWavBlob = soundtrack.wavBlob;
     hasSpokenTrack = soundtrack.hasSpeechTrack;

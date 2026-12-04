@@ -180,7 +180,10 @@ export async function synthesizeCharacterVoiceAudio(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text: text.trim(),
+        explicitDialogue: text.trim(),
+        voiceLanguageId: langMeta.id,
         languageCode: ttsLangCode,
+        adaptToLanguage: true,
       }),
     });
 

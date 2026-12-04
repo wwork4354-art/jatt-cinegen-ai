@@ -30,6 +30,8 @@ export interface AnimatedFallbackResult {
 export interface AnimatedFallbackParams {
   mode: 'text-to-video' | 'image-to-video';
   prompt: string;
+  rawSpeechPrompt?: string;
+  voiceoverScript?: string;
   aspectRatio: AspectRatio;
   style: StylePresetId;
   videoType?: VideoContentTypeId;
@@ -38,8 +40,12 @@ export interface AnimatedFallbackParams {
   quality: VideoQuality;
   imageDataUrl?: string;
   voiceoverEnabled?: boolean;
+  voiceLanguageId?: string;
   voiceTranslateCode?: string;
   backgroundMusicFile?: File | null;
+  geminiKey?: string;
+  groqKey?: string;
+  openRouterKey?: string;
   onFrameCanvas?: (sourceCanvas: HTMLCanvasElement) => void;
   onProgress: (
     percent: number,
@@ -194,6 +200,8 @@ export async function renderAnimatedPollinationsFallback(
   const {
     mode,
     prompt,
+    rawSpeechPrompt,
+    voiceoverScript,
     aspectRatio,
     style,
     videoType,
@@ -202,8 +210,12 @@ export async function renderAnimatedPollinationsFallback(
     quality,
     imageDataUrl,
     voiceoverEnabled,
+    voiceLanguageId,
     voiceTranslateCode = 'en',
     backgroundMusicFile,
+    geminiKey,
+    groqKey,
+    openRouterKey,
     onFrameCanvas,
     onProgress,
   } = params;
@@ -260,17 +272,22 @@ export async function renderAnimatedPollinationsFallback(
   let audioSource: AudioBufferSourceNode | null = null;
   let soundtrackWavBlob: Blob | undefined;
   let hasSpokenTrack = false;
-  let narrationText = prompt.trim();
+  let narrationText = (voiceoverScript || rawSpeechPrompt || prompt).trim();
 
   try {
     const soundtrack = await generateUnifiedVideoSoundtrack({
-      prompt,
+      prompt: rawSpeechPrompt || prompt,
+      voiceoverScript,
       durationSeconds: totalSeconds,
+      voiceLanguageId: voiceLanguageId || voiceTranslateCode,
       voiceLanguageCode: voiceTranslateCode,
       voiceoverEnabled: Boolean(voiceoverEnabled),
       backgroundMusicFile: backgroundMusicFile ?? null,
       style,
       videoType,
+      geminiKey,
+      groqKey,
+      openRouterKey,
     });
     soundtrackWavBlob = soundtrack.wavBlob;
     hasSpokenTrack = soundtrack.hasSpeechTrack;

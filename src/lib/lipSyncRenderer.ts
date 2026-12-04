@@ -15,6 +15,7 @@ export interface RenderLipSyncParams {
   audioBlob: Blob | null;
   speechText?: string;
   speechLocale?: string;
+  voiceLanguageId?: string;
   aspectRatio: AspectRatio;
   quality: VideoQuality;
   onFrameCanvas?: (sourceCanvas: HTMLCanvasElement) => void;
@@ -123,6 +124,7 @@ export async function renderCanvasLipSyncVideo({
   audioBlob,
   speechText,
   speechLocale = 'en-US',
+  voiceLanguageId,
   aspectRatio,
   quality,
   onFrameCanvas,
@@ -227,7 +229,9 @@ export async function renderCanvasLipSyncVideo({
     try {
       const fallbackSoundtrack = await generateUnifiedVideoSoundtrack({
         prompt: speechText?.trim() || 'Talking portrait character speaking naturally',
+        voiceoverScript: speechText?.trim() || undefined,
         durationSeconds: totalSeconds,
+        voiceLanguageId: voiceLanguageId || speechLocale,
         voiceLanguageCode: speechLocale.split('-')[0] || 'en',
         voiceoverEnabled: true,
       });

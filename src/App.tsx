@@ -28,7 +28,10 @@ import {
 import { renderFilmDirectorSequence } from './lib/filmDirectorEngine';
 import { compressAudioPayloadIfNeeded, compressImageDataUrl } from './lib/payloadCompressor';
 import { renderAnimatedPollinationsFallback } from './lib/animatedPollinationsFallback';
-import { muxVideoWithAudioToMp4 } from './lib/videoAudioEngine';
+import {
+  hasExplicitSpeechIntent,
+  muxVideoWithAudioToMp4,
+} from './lib/videoAudioEngine';
 import {
   enhanceTextToVideoPromptFraming,
   type VideoContentTypeId,
@@ -158,6 +161,7 @@ export default function App() {
   const [cameraMotion, setCameraMotion] = useState<CameraMotionId>('dolly-push');
   const [quality, setQuality] = useState<VideoQuality>('720p');
   const [voiceoverEnabled, setVoiceoverEnabled] = useState(false);
+  const [voiceoverScript, setVoiceoverScript] = useState('');
   const [backgroundMusicFile, setBackgroundMusicFile] = useState<File | null>(null);
   const [videoSourceMode, setVideoSourceMode] = useState<VideoSourceMode>('hf-gpu');
   const [customBackendUrl, setCustomBackendUrl] = useState<string>(() => {
@@ -1014,8 +1018,12 @@ export default function App() {
     const activeHfToken = (engineVaultKeys.hfToken || hfToken || envHf).trim();
     const activeReplicateToken = (engineVaultKeys.replicateToken || envReplicate).trim();
     const activeDigenKey = (engineVaultKeys.digenKey || envDigen).trim();
+    const activeGeminiKey = (engineVaultKeys.geminiKey || envGemini).trim();
+    const activeGroqKey = (engineVaultKeys.groqKey || envGroq).trim();
+    const activeOpenRouterKey = (engineVaultKeys.openRouterKey || envOpenRouter).trim();
+    const activeTogetherKey = (engineVaultKeys.togetherKey || envTogether).trim();
     const activeVoice = getVoiceLanguageById(voiceLanguageId);
-    const displayLabel =
+    let effectiveDisplayLabel =
       lipSyncAudioMode === 'upload' && lipSyncAudioFile
         ? `Lip-Sync: ${lipSyncAudioFile.name}`
         : trimmedDialogue;
@@ -1058,11 +1066,24 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               text: trimmedDialogue,
+              explicitDialogue: trimmedDialogue,
+              voiceLanguageId: activeVoice.id,
               languageCode: isShahmukhiLipSync ? 'ur' : activeVoice.translateHintCode,
+              adaptToLanguage: true,
+              geminiKey: activeGeminiKey || undefined,
+              groqKey: activeGroqKey || undefined,
+              openRouterKey: activeOpenRouterKey || undefined,
+              togetherKey: activeTogetherKey || undefined,
             }),
           });
           if (ttsRes.ok) {
-            const ttsData = (await ttsRes.json()) as { audioDataUrl?: string };
+            const ttsData = (await ttsRes.json()) as {
+              audioDataUrl?: string;
+              adaptedText?: string;
+            };
+            if (ttsData.adaptedText?.trim()) {
+              effectiveDisplayLabel = ttsData.adaptedText.trim();
+            }
             if (ttsData.audioDataUrl) {
               const rawBlob = dataUrlToBlob(ttsData.audioDataUrl);
               const compressedAudio = await compressAudioPayloadIfNeeded(rawBlob, 1_500_000);
@@ -1150,11 +1171,17 @@ export default function App() {
                   const blob = await mediaRes.blob();
                   const muxed = await muxVideoWithAudioToMp4({
                     videoBlob: blob,
-                    prompt: displayLabel,
+                    prompt: effectiveDisplayLabel,
+                    voiceoverScript: effectiveDisplayLabel,
+                    voiceLanguageId: activeVoice.id,
                     voiceLanguageCode: activeVoice.translateHintCode,
                     voiceoverEnabled: true,
                     durationSeconds: 8,
                     keepExistingAudioIfPresent: true,
+                    geminiKey: activeGeminiKey || undefined,
+                    groqKey: activeGroqKey || undefined,
+                    openRouterKey: activeOpenRouterKey || undefined,
+                    togetherKey: activeTogetherKey || undefined,
                   });
                   const mediaUrl = URL.createObjectURL(muxed.blob);
 
@@ -1162,7 +1189,7 @@ export default function App() {
                     id: crypto.randomUUID(),
                     kind: 'video',
                     sourceMode: 'lip-sync',
-                    prompt: displayLabel,
+                    prompt: effectiveDisplayLabel,
                     style: 'realistic',
                     aspectRatio,
                     width: evt.width ?? 512,
@@ -1176,7 +1203,7 @@ export default function App() {
                     blob: muxed.blob,
                     hasAudio: true,
                     hasSpokenVoice: true,
-                    voiceoverText: displayLabel,
+                    voiceoverText: muxed.narrationText || effectiveDisplayLabel,
                     voiceoverLang: activeVoice.speechCode,
                   };
 
@@ -1220,18 +1247,24 @@ export default function App() {
           if (directLipSync) {
             const muxed = await muxVideoWithAudioToMp4({
               videoBlob: directLipSync.blob,
-              prompt: displayLabel,
+              prompt: effectiveDisplayLabel,
+              voiceoverScript: effectiveDisplayLabel,
+              voiceLanguageId: activeVoice.id,
               voiceLanguageCode: activeVoice.translateHintCode,
               voiceoverEnabled: true,
               durationSeconds: 8,
               keepExistingAudioIfPresent: true,
+              geminiKey: activeGeminiKey || undefined,
+              groqKey: activeGroqKey || undefined,
+              openRouterKey: activeOpenRouterKey || undefined,
+              togetherKey: activeTogetherKey || undefined,
             });
             URL.revokeObjectURL(directLipSync.mediaUrl);
             const item: CreationItem = {
               id: crypto.randomUUID(),
               kind: 'video',
               sourceMode: 'lip-sync',
-              prompt: displayLabel,
+              prompt: effectiveDisplayLabel,
               style: 'realistic',
               aspectRatio,
               width: directLipSync.width,
@@ -1245,7 +1278,7 @@ export default function App() {
               blob: muxed.blob,
               hasAudio: true,
               hasSpokenVoice: true,
-              voiceoverText: displayLabel,
+              voiceoverText: muxed.narrationText || effectiveDisplayLabel,
               voiceoverLang: activeVoice.speechCode,
             };
             await persistNewCreation(item);
@@ -1270,8 +1303,9 @@ export default function App() {
       const rendered = await renderCanvasLipSyncVideo({
         imageDataUrl: imagePayload,
         audioBlob,
-        speechText: lipSyncAudioMode === 'tts' ? trimmedDialogue : undefined,
+        speechText: lipSyncAudioMode === 'tts' ? effectiveDisplayLabel : undefined,
         speechLocale: activeVoice.speechCode,
+        voiceLanguageId: activeVoice.id,
         aspectRatio,
         quality,
         onFrameCanvas: (sourceCanvas) => {
@@ -1303,11 +1337,17 @@ export default function App() {
 
       const muxedLip = await muxVideoWithAudioToMp4({
         videoBlob: rendered.blob,
-        prompt: displayLabel,
+        prompt: effectiveDisplayLabel,
+        voiceoverScript: effectiveDisplayLabel,
+        voiceLanguageId: activeVoice.id,
         voiceLanguageCode: activeVoice.translateHintCode,
         voiceoverEnabled: true,
         durationSeconds: 8,
         keepExistingAudioIfPresent: true,
+        geminiKey: activeGeminiKey || undefined,
+        groqKey: activeGroqKey || undefined,
+        openRouterKey: activeOpenRouterKey || undefined,
+        togetherKey: activeTogetherKey || undefined,
       });
       URL.revokeObjectURL(rendered.mediaUrl);
 
@@ -1315,7 +1355,7 @@ export default function App() {
         id: crypto.randomUUID(),
         kind: 'video',
         sourceMode: 'lip-sync',
-        prompt: displayLabel,
+        prompt: effectiveDisplayLabel,
         style: 'realistic',
         aspectRatio,
         width: rendered.width,
@@ -1329,7 +1369,7 @@ export default function App() {
         blob: muxedLip.blob,
         hasAudio: true,
         hasSpokenVoice: true,
-        voiceoverText: displayLabel,
+        voiceoverText: muxedLip.narrationText || effectiveDisplayLabel,
         voiceoverLang: activeVoice.speechCode,
       };
 
@@ -1503,16 +1543,28 @@ export default function App() {
                 }
                 const rawBlob = await mediaRes.blob();
                 const activeVoice = getVoiceLanguageById(voiceLanguageId);
+                const cleanSpeechScript = voiceoverScript.trim() || undefined;
+                const speechRequested = hasExplicitSpeechIntent(
+                  trimmedPrompt,
+                  cleanSpeechScript,
+                  voiceoverEnabled
+                );
                 const muxed = await muxVideoWithAudioToMp4({
                   videoBlob: rawBlob,
                   prompt: trimmedPrompt,
+                  voiceoverScript: cleanSpeechScript,
+                  voiceLanguageId: activeVoice.id,
                   voiceLanguageCode: activeVoice.translateHintCode,
-                  voiceoverEnabled,
+                  voiceoverEnabled: speechRequested,
                   backgroundMusicFile,
                   style: stylePreset,
                   videoType,
                   durationSeconds: duration === '5s' ? 5 : 10,
-                  keepExistingAudioIfPresent: !voiceoverEnabled && !backgroundMusicFile,
+                  keepExistingAudioIfPresent: !speechRequested && !backgroundMusicFile,
+                  geminiKey: activeGeminiKey || undefined,
+                  groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+                  openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+                  togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
                   onProgress: (pct, msg) => {
                     setProgress((prev) =>
                       prev.active ? { ...prev, percent: pct, statusMessage: msg } : prev
@@ -1589,16 +1641,28 @@ export default function App() {
 
         if (directResult) {
           const activeVoice = getVoiceLanguageById(voiceLanguageId);
+          const cleanSpeechScript = voiceoverScript.trim() || undefined;
+          const speechRequested = hasExplicitSpeechIntent(
+            trimmedPrompt,
+            cleanSpeechScript,
+            voiceoverEnabled
+          );
           const muxed = await muxVideoWithAudioToMp4({
             videoBlob: directResult.blob,
             prompt: trimmedPrompt,
+            voiceoverScript: cleanSpeechScript,
+            voiceLanguageId: activeVoice.id,
             voiceLanguageCode: activeVoice.translateHintCode,
-            voiceoverEnabled,
+            voiceoverEnabled: speechRequested,
             backgroundMusicFile,
             style: stylePreset,
             videoType,
             durationSeconds: duration === '5s' ? 5 : 10,
-            keepExistingAudioIfPresent: !voiceoverEnabled && !backgroundMusicFile,
+            keepExistingAudioIfPresent: !speechRequested && !backgroundMusicFile,
+            geminiKey: activeGeminiKey || undefined,
+            groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+            openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+            togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
             onProgress: (pct, msg) => {
               setProgress((prev) =>
                 prev.active ? { ...prev, percent: pct, statusMessage: msg } : prev
@@ -1637,6 +1701,12 @@ export default function App() {
       // Fallback ONLY when every real Text-to-Video / Image-to-Video API fails or times out
       if (!generatedRealMp4) {
         const activeVoice = getVoiceLanguageById(voiceLanguageId);
+        const cleanSpeechScript = voiceoverScript.trim() || undefined;
+        const speechRequested = hasExplicitSpeechIntent(
+          trimmedPrompt,
+          cleanSpeechScript,
+          voiceoverEnabled
+        );
         setProgress((prev) =>
           prev.active
             ? {
@@ -1652,6 +1722,8 @@ export default function App() {
         const fallbackResult = await renderAnimatedPollinationsFallback({
           mode: targetMode,
           prompt: effectivePrompt,
+          rawSpeechPrompt: trimmedPrompt,
+          voiceoverScript: cleanSpeechScript,
           aspectRatio,
           style: stylePreset,
           videoType,
@@ -1659,9 +1731,13 @@ export default function App() {
           cameraMotion,
           quality,
           imageDataUrl: targetMode === 'image-to-video' ? imagePayload : undefined,
-          voiceoverEnabled,
+          voiceoverEnabled: speechRequested,
+          voiceLanguageId: activeVoice.id,
           voiceTranslateCode: activeVoice.translateHintCode,
           backgroundMusicFile,
+          geminiKey: activeGeminiKey || undefined,
+          groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+          openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
           onFrameCanvas: (sourceCanvas) => {
             setIsLivePreviewActive((prev) => (prev ? prev : true));
             const target = liveCanvasRef.current;
@@ -1694,14 +1770,22 @@ export default function App() {
         const muxedFallback = await muxVideoWithAudioToMp4({
           videoBlob: fallbackResult.blob,
           prompt: trimmedPrompt,
+          voiceoverScript: cleanSpeechScript,
+          voiceLanguageId: activeVoice.id,
           voiceLanguageCode: activeVoice.translateHintCode,
-          voiceoverEnabled,
+          voiceoverEnabled: speechRequested,
           backgroundMusicFile,
           style: stylePreset,
           videoType,
           durationSeconds: duration === '5s' ? 5 : 15,
           keepExistingAudioIfPresent: true,
           existingAudioWavBlob: fallbackResult.audioWavBlob,
+          precomputedNarrationText: fallbackResult.narrationText,
+          precomputedHasSpokenTrack: fallbackResult.hasSpokenTrack,
+          geminiKey: activeGeminiKey || undefined,
+          groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+          openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+          togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
           onProgress: (pct, msg) => {
             setProgress((prev) =>
               prev.active ? { ...prev, percent: pct, statusMessage: msg } : prev
@@ -1729,8 +1813,8 @@ export default function App() {
           createdAt: Date.now(),
           blob: muxedFallback.blob,
           hasAudio: true,
-          hasSpokenVoice: Boolean(fallbackResult.hasSpokenTrack),
-          voiceoverText: fallbackResult.narrationText || trimmedPrompt,
+          hasSpokenVoice: Boolean(muxedFallback.hasSpokenTrack),
+          voiceoverText: muxedFallback.narrationText || fallbackResult.narrationText,
           voiceoverLang: activeVoice.speechCode,
         };
 
@@ -1831,8 +1915,15 @@ export default function App() {
     startTimer('Starting Jatt AI Motion Studio...');
     try {
       const activeVoice = getVoiceLanguageById(voiceLanguageId);
+      const cleanSpeechScript = voiceoverScript.trim() || undefined;
+      const speechRequested = hasExplicitSpeechIntent(
+        trimmedPrompt,
+        cleanSpeechScript,
+        voiceoverEnabled
+      );
       const rendered = await renderLifetimeFreeVideo({
         prompt: trimmedPrompt,
+        voiceoverScript: cleanSpeechScript,
         captionText: captionSafety.sanitized,
         aspectRatio,
         style: stylePreset,
@@ -1843,9 +1934,13 @@ export default function App() {
         captionStyle: lifetimeCaptionStyle,
         soundtrackMood: lifetimeSoundtrackMood,
         keyframeSource: lifetimeKeyframeSource,
+        voiceLanguageId: activeVoice.id,
         voiceLanguageCode: activeVoice.translateHintCode,
-        voiceoverEnabled,
+        voiceoverEnabled: speechRequested,
         backgroundMusicFile,
+        geminiKey: (engineVaultKeys.geminiKey || envGemini).trim() || undefined,
+        groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+        openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
         onFrameCanvas: (sourceCanvas) => {
           setIsLivePreviewActive((prev) => (prev ? prev : true));
           const target = liveCanvasRef.current;
@@ -1876,13 +1971,21 @@ export default function App() {
       const muxedMotion = await muxVideoWithAudioToMp4({
         videoBlob: rendered.blob,
         prompt: trimmedPrompt,
+        voiceoverScript: cleanSpeechScript,
+        voiceLanguageId: activeVoice.id,
         voiceLanguageCode: activeVoice.translateHintCode,
-        voiceoverEnabled,
+        voiceoverEnabled: speechRequested,
         backgroundMusicFile,
         style: stylePreset,
         durationSeconds: duration === '5s' ? 5 : 15,
         keepExistingAudioIfPresent: true,
         existingAudioWavBlob: rendered.audioWavBlob,
+        precomputedNarrationText: rendered.narrationText,
+        precomputedHasSpokenTrack: rendered.hasSpokenTrack,
+        geminiKey: (engineVaultKeys.geminiKey || envGemini).trim() || undefined,
+        groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+        openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+        togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
         onProgress: (pct, msg) => {
           setProgress((p) => (p.active ? { ...p, percent: pct, statusMessage: msg } : p));
         },
@@ -1908,8 +2011,8 @@ export default function App() {
         createdAt: Date.now(),
         blob: muxedMotion.blob,
         hasAudio: true,
-        hasSpokenVoice: Boolean(rendered.hasSpokenTrack),
-        voiceoverText: rendered.narrationText || trimmedPrompt,
+        hasSpokenVoice: Boolean(muxedMotion.hasSpokenTrack),
+        voiceoverText: muxedMotion.narrationText || rendered.narrationText,
         voiceoverLang: activeVoice.speechCode,
       };
 
@@ -2009,9 +2112,16 @@ export default function App() {
       const firstLine =
         shotsToRender.find((s) => s.dialogue.trim())?.dialogue.trim() ||
         'Multi-Character Film Scene';
+      const firstSpeakerChar = filmCharacters.find((c) => c.id === shotsToRender[0]?.characterId);
+      const firstSpeakerVoice = getVoiceLanguageById(
+        firstSpeakerChar?.languageId || voiceLanguageId
+      );
       const muxedFilm = await muxVideoWithAudioToMp4({
         videoBlob: rendered.blob,
         prompt: firstLine,
+        voiceoverScript: firstLine,
+        voiceLanguageId: firstSpeakerVoice.id,
+        voiceLanguageCode: firstSpeakerVoice.translateHintCode,
         voiceoverEnabled: true,
         keepExistingAudioIfPresent: true,
         onProgress: (pct, msg) => {
@@ -2042,6 +2152,7 @@ export default function App() {
         hasAudio: true,
         hasSpokenVoice: true,
         voiceoverText: firstLine,
+        voiceoverLang: firstSpeakerVoice.speechCode,
       };
 
       await persistNewCreation(item);
@@ -2074,6 +2185,13 @@ export default function App() {
       const safety = validateSafePromptAndScript(rawPrompt, 'Prompt');
       if (!safety.safe) {
         setErrorMessage(safety.reason || 'Blocked unsafe input.');
+        return;
+      }
+    }
+    if (voiceoverScript.trim()) {
+      const voiceSafety = validateSafePromptAndScript(voiceoverScript, 'Voiceover Dialogue');
+      if (!voiceSafety.safe) {
+        setErrorMessage(voiceSafety.reason || 'Blocked unsafe voiceover dialogue.');
         return;
       }
     }
@@ -2270,16 +2388,28 @@ export default function App() {
       }
 
       if (blob) {
+        const cleanSpeechScript = voiceoverScript.trim() || undefined;
+        const speechRequested = hasExplicitSpeechIntent(
+          trimmedPrompt,
+          cleanSpeechScript,
+          voiceoverEnabled
+        );
         const muxedCustom = await muxVideoWithAudioToMp4({
           videoBlob: blob,
           prompt: trimmedPrompt,
+          voiceoverScript: cleanSpeechScript,
+          voiceLanguageId: activeVoice.id,
           voiceLanguageCode: activeVoice.translateHintCode,
-          voiceoverEnabled,
+          voiceoverEnabled: speechRequested,
           backgroundMusicFile,
           style: stylePreset,
           videoType,
           durationSeconds: duration === '5s' ? 5 : 10,
-          keepExistingAudioIfPresent: !voiceoverEnabled && !backgroundMusicFile,
+          keepExistingAudioIfPresent: !speechRequested && !backgroundMusicFile,
+          geminiKey: (engineVaultKeys.geminiKey || envGemini).trim() || undefined,
+          groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+          openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+          togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
         });
         blob = muxedCustom.blob;
         finalMime = muxedCustom.mimeType;
@@ -2368,12 +2498,18 @@ export default function App() {
             const muxed = await muxVideoWithAudioToMp4({
               videoBlob: resolvedBlob,
               prompt: item.prompt,
+              voiceoverScript: item.voiceoverText,
+              voiceLanguageId: item.voiceoverLang || activeVoice.id,
               voiceLanguageCode:
                 item.voiceoverLang?.split('-')[0] || activeVoice.translateHintCode,
               voiceoverEnabled: true,
               style: item.style,
               durationSeconds: item.duration === '5s' ? 5 : 10,
               keepExistingAudioIfPresent: item.hasAudio === true,
+              geminiKey: (engineVaultKeys.geminiKey || envGemini).trim() || undefined,
+              groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+              openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+              togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
             });
             resolvedBlob = muxed.blob;
           }
@@ -2462,6 +2598,7 @@ export default function App() {
 
   const handleResetWorkspace = useCallback(() => {
     setPrompt('');
+    setVoiceoverScript('');
     setPreviousPrompt(null);
     stopTimer();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -2654,6 +2791,8 @@ export default function App() {
                     onQualityChange={setQuality}
                     voiceoverEnabled={voiceoverEnabled}
                     onVoiceoverChange={setVoiceoverEnabled}
+                    voiceoverScript={voiceoverScript}
+                    onVoiceoverScriptChange={setVoiceoverScript}
                     backgroundMusicFile={backgroundMusicFile}
                     onBackgroundMusicChange={setBackgroundMusicFile}
                     videoSourceMode={videoSourceMode}

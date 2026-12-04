@@ -32,6 +32,11 @@ import {
   validateSafePromptAndScript,
 } from './shared/securityShield.ts';
 import {
+  extractSpokenScript,
+  resolveVoiceDialectProfile,
+  type VoiceDialectProfile,
+} from './shared/dialogueExtractor.ts';
+import {
   approvePaymentRequest,
   consumeGenerationQuota,
   createAdminVoucher,
@@ -88,6 +93,176 @@ function getGeminiClient(overrideKey?: string): GoogleGenAI {
       },
     },
   });
+}
+
+// Dedicated v1beta client for Gemini 3.8 TTS (SDK 3.x defaults to v1 which rejects speechMetadata/speechConfig)
+let cachedDefaultTtsKey = '';
+let cachedDefaultTtsClient: GoogleGenAI | null = null;
+
+function getGeminiTtsClient(overrideKey?: string): GoogleGenAI | null {
+  const apiKey = resolveServerApiKey(
+    overrideKey,
+    'geminiKey',
+    'GEMINI_API_KEY',
+    'VITE_GEMINI_API_KEY'
+  );
+  if (!apiKey) return null;
+  if (cachedDefaultTtsClient && cachedDefaultTtsKey === apiKey) {
+    return cachedDefaultTtsClient;
+  }
+  cachedDefaultTtsKey = apiKey;
+  cachedDefaultTtsClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedDefaultTtsClient;
+}
+
+async function adaptSpokenLineForDialect(params: {
+  script: string;
+  profile: VoiceDialectProfile;
+  geminiKey?: string;
+  groqKey?: string;
+  openRouterKey?: string;
+  togetherKey?: string;
+}): Promise<string> {
+  const { script, profile, geminiKey, groqKey, openRouterKey, togetherKey } = params;
+  const trimmed = script.trim();
+  if (!trimmed) return trimmed;
+
+  const hasNonAscii = /[^\x20-\x7E\r\n\t]/.test(trimmed);
+  const alreadyMatchesTargetScript = profile.requiredScriptPattern
+    ? profile.requiredScriptPattern.test(trimmed)
+    : !hasNonAscii;
+
+  if (profile.id === 'en' && !hasNonAscii) {
+    return trimmed;
+  }
+  if (profile.id !== 'en' && alreadyMatchesTargetScript) {
+    return trimmed;
+  }
+
+  const systemPrompt = `You are a native ${profile.englishName} voiceover script adapter. ${profile.dialectAdaptationRule} Return ONLY the adapted spoken line ready for text-to-speech in ${profile.scriptName}, with no quotes, no stage directions, no camera notes, and no markdown.`;
+  const userPrompt = `Adapt/translate this spoken line strictly into ${profile.englishName} (${profile.scriptName}): ${trimmed}`;
+
+  const resolvedGeminiKey = resolveServerApiKey(
+    geminiKey,
+    'geminiKey',
+    'GEMINI_API_KEY',
+    'VITE_GEMINI_API_KEY'
+  );
+  if (resolvedGeminiKey) {
+    try {
+      const ai = getGeminiClient(resolvedGeminiKey);
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: userPrompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: systemPrompt,
+        },
+      });
+      const candidate = (response.text ?? '').trim().replace(/^["'“”]+|["'“”]+$/g, '');
+      if (candidate) return candidate;
+    } catch {
+      // Fall through to secondary LLMs or Google Translate fallback
+    }
+  }
+
+  const resolvedGroqKey = resolveServerApiKey(
+    groqKey,
+    'groqKey',
+    'VITE_XAI_API_KEY',
+    'XAI_API_KEY',
+    'VITE_GROQ_API_KEY',
+    'GROQ_API_KEY'
+  );
+  if (resolvedGroqKey) {
+    try {
+      const candidate = await enhancePromptWithGroq({
+        groqKey: resolvedGroqKey,
+        systemPrompt,
+        userPrompt,
+        maxTokens: 180,
+        temperature: 0.35,
+      });
+      if (candidate) return candidate;
+    } catch {
+      // Fall through
+    }
+  }
+
+  const resolvedOpenRouterKey = resolveServerApiKey(
+    openRouterKey,
+    'openRouterKey',
+    'VITE_OPENROUTER_API_KEY',
+    'OPENROUTER_API_KEY'
+  );
+  if (resolvedOpenRouterKey) {
+    try {
+      const candidate = await enhancePromptWithOpenRouter({
+        openRouterKey: resolvedOpenRouterKey,
+        systemPrompt,
+        userPrompt,
+        maxTokens: 180,
+        temperature: 0.35,
+      });
+      if (candidate) return candidate;
+    } catch {
+      // Fall through
+    }
+  }
+
+  const resolvedTogetherKey = resolveServerApiKey(
+    togetherKey,
+    'togetherKey',
+    'VITE_TOGETHER_API_KEY',
+    'TOGETHER_API_KEY'
+  );
+  if (resolvedTogetherKey) {
+    try {
+      const candidate = await enhancePromptWithTogetherAi({
+        togetherKey: resolvedTogetherKey,
+        systemPrompt,
+        userPrompt,
+        maxTokens: 180,
+        temperature: 0.35,
+      });
+      if (candidate) return candidate;
+    } catch {
+      // Fall through
+    }
+  }
+
+  // Zero-key free Google Translate gtx fallback so Urdu/Punjabi/Saraiki/Hindi never fall back to English voice
+  try {
+    const gtxController = new AbortController();
+    const gtxTimer = setTimeout(() => gtxController.abort(), 4500);
+    const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
+      profile.gtxTranslateCode
+    )}&dt=t&q=${encodeURIComponent(trimmed)}`;
+    const gtxRes = await fetch(gtxUrl, { signal: gtxController.signal });
+    clearTimeout(gtxTimer);
+    if (gtxRes.ok) {
+      const parsed = (await gtxRes.json()) as unknown[];
+      if (Array.isArray(parsed?.[0])) {
+        const segments = (parsed[0] as unknown[])
+          .map((row) => (Array.isArray(row) && typeof row[0] === 'string' ? row[0] : ''))
+          .join('')
+          .trim();
+        if (segments) return segments;
+      }
+    }
+  } catch {
+    // Retain original text if offline
+  }
+
+  return trimmed;
 }
 
 async function callOpenAiCompatibleChat(params: {
@@ -1843,28 +2018,124 @@ async function startServer() {
     res.end(entry.buffer);
   });
 
-  // 2c. Free Zero-Key Multilingual AI Speech Synthesis (MP3) for Lip-Sync & Talking Photos
+  // 2c. Multilingual AI Speech Synthesis (Gemini Native TTS + Regional Accent Fallback)
   app.post('/api/tts-audio', async (req, res) => {
     try {
-      const { text, languageCode } = req.body as {
+      const {
+        text,
+        rawPrompt,
+        explicitDialogue,
+        voiceLanguageId,
+        languageCode,
+        adaptToLanguage,
+        geminiKey,
+        groqKey,
+        openRouterKey,
+        togetherKey,
+      } = req.body as {
         text?: string;
+        rawPrompt?: string;
+        explicitDialogue?: string;
+        voiceLanguageId?: string;
         languageCode?: string;
+        adaptToLanguage?: boolean;
+        geminiKey?: string;
+        groqKey?: string;
+        openRouterKey?: string;
+        togetherKey?: string;
       };
 
-      const textCheck = validateSafePromptAndScript(text || '', 'Dialogue script');
-      if (!textCheck.safe) {
-        res.status(400).json({ error: textCheck.reason || 'Blocked unsafe dialogue text.' });
+      const sourceRaw = typeof rawPrompt === 'string' && rawPrompt.trim() ? rawPrompt : text || '';
+      const rawCheck = validateSafePromptAndScript(sourceRaw, 'Dialogue script');
+      if (!rawCheck.safe) {
+        res.status(400).json({ error: rawCheck.reason || 'Blocked unsafe dialogue text.' });
         return;
       }
-      const cleanText = textCheck.sanitized.trim().replace(/\s+/g, ' ');
-      if (!cleanText) {
+
+      const explicitCheck = validateSafePromptAndScript(explicitDialogue || '', 'Voiceover script');
+      if (!explicitCheck.safe) {
+        res.status(400).json({ error: explicitCheck.reason || 'Blocked unsafe voiceover script.' });
+        return;
+      }
+
+      const extracted = extractSpokenScript(rawCheck.sanitized, explicitCheck.sanitized);
+      const rawScript = extracted.script.trim().replace(/\s+/g, ' ');
+      if (!rawScript) {
         res.status(400).json({ error: 'Dialogue text is required to synthesize AI voice.' });
         return;
       }
 
-      // Split into <= 175 char segments on word/punctuation boundaries
+      const effectiveLangId = (voiceLanguageId || languageCode || 'en').trim();
+      const profile = resolveVoiceDialectProfile(effectiveLangId);
+
+      // Adapt/translate dialogue/narration strictly into the user's selected language & dialect
+      const adaptedText =
+        adaptToLanguage === false
+          ? rawScript
+          : await adaptSpokenLineForDialect({
+              script: rawScript,
+              profile,
+              geminiKey,
+              groqKey,
+              openRouterKey,
+              togetherKey,
+            });
+
+      // 1. Primary: Gemini 3.8 Native TTS (handles Pakistani Punjabi/Faisalabadi/Urdu/Saraiki accents natively)
+      const ttsClient = getGeminiTtsClient(geminiKey);
+      if (ttsClient) {
+        try {
+          const ttsResponse = await ttsClient.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: adaptedText.slice(0, 800),
+                    speechMetadata: {
+                      style: profile.geminiVoiceStyle,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: profile.defaultVoiceName,
+                  },
+                },
+              },
+            },
+          });
+
+          const base64Audio =
+            ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (base64Audio) {
+            const wavBuf = Buffer.from(base64Audio, 'base64');
+            if (wavBuf.byteLength > 1000) {
+              res.json({
+                audioDataUrl: `data:audio/wav;base64,${base64Audio}`,
+                mimeType: 'audio/wav',
+                languageUsed: profile.id,
+                adaptedText,
+                extractionMode: extracted.mode,
+                provider: 'gemini-tts',
+              });
+              return;
+            }
+          }
+        } catch {
+          // Gracefully fall back to zero-key multilingual MP3 engine below
+        }
+      }
+
+      // 2. Fallback: Zero-key Multilingual MP3 TTS using native target script & regional candidates
       const chunks: string[] = [];
-      let remaining = cleanText.slice(0, 900);
+      let remaining = adaptedText.slice(0, 900);
       while (remaining.length > 0) {
         if (remaining.length <= 175) {
           chunks.push(remaining);
@@ -1876,27 +2147,15 @@ async function startServer() {
         remaining = remaining.slice(splitIdx).trim();
       }
 
-      const rawCode = (languageCode || 'en').trim();
-      const hasShahmukhiScript = /[\u0600-\u06FF]/.test(cleanText);
-      const hasGurmukhiScript = /[\u0A00-\u0A7F]/.test(cleanText);
-      const isShahmukhiPunjabi =
-        rawCode === 'pa-PK' ||
-        rawCode === 'pa-FSD' ||
-        ((rawCode === 'pa' || rawCode === 'pa-IN') && hasShahmukhiScript);
-
+      const hasShahmukhiScript = /[\u0600-\u06FF]/.test(adaptedText);
+      const hasGurmukhiScript = /[\u0A00-\u0A7F]/.test(adaptedText);
       const candidateLangs = Array.from(
         new Set(
-          isShahmukhiPunjabi
+          hasShahmukhiScript && (profile.id === 'pa-PK' || profile.id === 'pa-FSD' || profile.id === 'skr' || profile.id === 'ur')
             ? ['ur', 'pa', 'hi', 'en']
-            : rawCode === 'pa-IN' || (rawCode === 'pa' && hasGurmukhiScript)
+            : hasGurmukhiScript || profile.id === 'pa-IN'
             ? ['pa', 'hi', 'ur', 'en']
-            : [
-                rawCode === 'zh-CN' ? 'zh-CN' : rawCode.split('-')[0] || 'en',
-                rawCode,
-                'ur',
-                'hi',
-                'en',
-              ]
+            : [...profile.ttsLanguageCandidates, 'ur', 'hi', 'en']
         )
       );
 
@@ -1935,7 +2194,7 @@ async function startServer() {
       }
 
       if (!audioChunks || audioChunks.length === 0) {
-        res.status(502).json({ error: 'Free AI voice server temporarily unreachable.' });
+        res.status(502).json({ error: 'AI voice server temporarily unreachable.' });
         return;
       }
 
@@ -1944,6 +2203,9 @@ async function startServer() {
         audioDataUrl: `data:audio/mpeg;base64,${combined.toString('base64')}`,
         mimeType: 'audio/mpeg',
         languageUsed: usedLang,
+        adaptedText,
+        extractionMode: extracted.mode,
+        provider: 'translate-tts',
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'TTS audio synthesis failed.';

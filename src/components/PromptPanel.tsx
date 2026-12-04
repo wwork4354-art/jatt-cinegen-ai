@@ -87,6 +87,8 @@ interface PromptPanelProps {
   onQualityChange: (quality: VideoQuality) => void;
   voiceoverEnabled: boolean;
   onVoiceoverChange: (enabled: boolean) => void;
+  voiceoverScript: string;
+  onVoiceoverScriptChange: (value: string) => void;
   backgroundMusicFile: File | null;
   onBackgroundMusicChange: (file: File | null) => void;
   videoSourceMode: VideoSourceMode;
@@ -218,6 +220,8 @@ export function PromptPanel({
   onQualityChange,
   voiceoverEnabled,
   onVoiceoverChange,
+  voiceoverScript,
+  onVoiceoverScriptChange,
   backgroundMusicFile,
   onBackgroundMusicChange,
   videoSourceMode,
@@ -1866,12 +1870,50 @@ export function PromptPanel({
                   onClick={() => audioInputRef.current?.click()}
                   className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#07090E]/75 px-3 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200 transition-colors"
                 >
-                  <Music className="h-3.5 w-3.5 text-cyan-400" />
-                  <span className="truncate">{strings.musicUpload}</span>
-                </button>
-              )}
+                    <Music className="h-3.5 w-3.5 text-cyan-400" />
+                    <span className="truncate">{strings.musicUpload}</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+
+            {/* Dedicated Voiceover / Character Dialogue Script Box (Strictly spoken in selected language) */}
+            <div className="space-y-1.5 rounded-xl border border-white/[0.08] bg-[#07090E]/75 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="studio-voiceover-dialogue"
+                  className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-200"
+                >
+                  <Volume2 className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Voiceover / Character Dialogue ({activeVoiceLang.nativeLabel})</span>
+                </label>
+                {voiceoverScript.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => onVoiceoverScriptChange('')}
+                    className="text-[11px] font-medium text-slate-400 hover:text-rose-300 transition-colors"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <textarea
+                id="studio-voiceover-dialogue"
+                rows={2}
+                value={voiceoverScript}
+                onChange={(e) => {
+                  onVoiceoverScriptChange(e.target.value);
+                  if (e.target.value.trim() && !voiceoverEnabled) {
+                    onVoiceoverChange(true);
+                  }
+                }}
+                placeholder={`Optional: type exact spoken dialogue or narration here (auto-spoken in ${activeVoiceLang.nativeLabel}), OR wrap spoken lines in "..." inside your scene prompt.`}
+                className="w-full resize-y rounded-lg border border-white/10 bg-[#0D1118] px-3 py-2 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none focus:ring-2 focus:ring-cyan-400/20"
+              />
+              <p className="text-[11px] leading-snug text-slate-400">
+                Only quoted <span className="font-mono text-cyan-300">&quot;...&quot;</span> dialogue from your prompt (or text typed above) is spoken — English scene directions are ignored and speech matches <span className="font-semibold text-cyan-200">{activeVoiceLang.nativeLabel}</span>.
+              </p>
+            </div>
 
           {/* Smart Multi-Engine Video Router Card + Engine Vault Button */}
           <div className="space-y-3 rounded-xl border border-white/10 bg-[#07090E]/75 p-3.5">

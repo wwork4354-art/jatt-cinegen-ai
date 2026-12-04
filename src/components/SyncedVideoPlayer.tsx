@@ -117,8 +117,24 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      if (creation.voiceoverLang) {
-        utter.lang = creation.voiceoverLang;
+      const targetCode = (creation.voiceoverLang || 'en-US').toLowerCase();
+      const voices = window.speechSynthesis.getVoices();
+      const hasShahmukhi = /[\u0600-\u06FF]/.test(text);
+      const matchedVoice =
+        voices.find((v) => v.lang.toLowerCase() === targetCode) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(targetCode.split('-')[0])) ||
+        (hasShahmukhi
+          ? voices.find((v) => v.lang.toLowerCase().startsWith('ur')) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith('pa'))
+          : undefined);
+      if (matchedVoice) {
+        utter.voice = matchedVoice;
+        utter.lang = matchedVoice.lang;
+      } else if (creation.voiceoverLang) {
+        utter.lang =
+          targetCode.startsWith('pa-pk') || targetCode.startsWith('skr')
+            ? 'ur-PK'
+            : creation.voiceoverLang;
       }
       utter.volume = Math.max(0, Math.min(1, volumeRef.current));
       utter.rate = 0.98;

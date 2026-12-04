@@ -1,3 +1,7 @@
+import {
+  extractSpokenScript,
+  resolveVoiceDialectProfile,
+} from '../../shared/dialogueExtractor';
 import { audioBufferToWavBlob } from './payloadCompressor';
 
 export type AmbientSoundMood = 'cinematic' | 'calm' | 'upbeat' | 'rhyme' | 'cartoon';
@@ -7,6 +11,7 @@ export interface UnifiedSoundtrackResult {
   audioDataUrl: string;
   hasSpeechTrack: boolean;
   narrationText: string;
+  languageUsed?: string;
   mood: AmbientSoundMood;
   durationSeconds: number;
 }
@@ -16,6 +21,7 @@ export interface MuxMp4Result {
   mimeType: string;
   hasSpokenTrack: boolean;
   narrationText: string;
+  languageUsed?: string;
   muxedVia: 'ffmpeg' | 'browser' | 'original';
 }
 
@@ -53,25 +59,25 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 }
 
 /**
- * Strips prompt-engineering tags (DSLR, 8k, aspect ratio, negative rules) so
- * AI voiceover reads a clean, natural scene narration or dialogue line.
+ * Extracts ONLY quoted dialogue lines ("...") or explicit Voiceover/Dialogue text,
+ * ignoring visual scene directions like "Create an ultra-realistic...".
  */
-export function extractCleanNarrationText(rawPrompt: string): string {
-  const cleaned = rawPrompt
-    .replace(/\b(photorealistic|real life footage|natural human skin texture|8k|4k|dslr camera|cinematic real world lighting|strictly NOT cartoon|NOT anime|NOT 3D illustration|vibrant 3D Pixar-style cartoon animation|bright colorful nursery rhyme animation|anamorphic 70mm cinema still|studio shinkai lighting|octane 3d render)\b/gi, ' ')
-    .replace(/--[a-z]+\s+\S+/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+export function extractCleanNarrationText(
+  rawPrompt: string,
+  explicitDialogue?: string
+): string {
+  return extractSpokenScript(rawPrompt, explicitDialogue).script;
+}
 
-  if (!cleaned) {
-    return 'A cinematic motion scene unfolding smoothly.';
+export function hasExplicitSpeechIntent(
+  rawPrompt: string,
+  explicitDialogue?: string,
+  voiceoverEnabled?: boolean
+): boolean {
+  if (voiceoverEnabled || (explicitDialogue && explicitDialogue.trim().length > 0)) {
+    return true;
   }
-  if (cleaned.length <= 170) {
-    return cleaned;
-  }
-  const sliced = cleaned.slice(0, 170);
-  const lastSpace = sliced.lastIndexOf(' ');
-  return (lastSpace > 60 ? sliced.slice(0, lastSpace) : sliced).trim();
+  return extractSpokenScript(rawPrompt).mode === 'quoted-dialogue';
 }
 
 export function inferSoundMood(
@@ -187,63 +193,127 @@ function renderProceduralAmbientIntoContext(
   }
 }
 
-async function fetchTtsVoiceBuffer(
-  text: string,
-  languageCode: string,
-  decodeCtx: BaseAudioContext
-): Promise<AudioBuffer | null> {
-  if (!text.trim()) return null;
+async function fetchTtsVoiceBuffer(params: {
+  rawPrompt: string;
+  explicitDialogue?: string;
+  voiceLanguageId: string;
+  decodeCtx: BaseAudioContext;
+  geminiKey?: string;
+  groqKey?: string;
+  openRouterKey?: string;
+  togetherKey?: string;
+}): Promise<{ buffer: AudioBuffer | null; adaptedText?: string; languageUsed?: string }> {
+  const {
+    rawPrompt,
+    explicitDialogue,
+    voiceLanguageId,
+    decodeCtx,
+    geminiKey,
+    groqKey,
+    openRouterKey,
+    togetherKey,
+  } = params;
+
+  const extracted = extractSpokenScript(rawPrompt, explicitDialogue);
+  if (!extracted.script.trim()) return { buffer: null };
+
+  const profile = resolveVoiceDialectProfile(voiceLanguageId);
+
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 7500);
+    const timer = window.setTimeout(() => controller.abort(), 14000);
     const res = await fetch('/api/tts-audio', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
-        text: text.slice(0, 260),
-        languageCode: languageCode || 'en',
+        text: extracted.script.slice(0, 600),
+        rawPrompt: rawPrompt.slice(0, 1200),
+        explicitDialogue: explicitDialogue?.slice(0, 600) || undefined,
+        voiceLanguageId: profile.id,
+        languageCode: profile.gtxTranslateCode,
+        adaptToLanguage: true,
+        geminiKey: geminiKey?.trim() || undefined,
+        groqKey: groqKey?.trim() || undefined,
+        openRouterKey: openRouterKey?.trim() || undefined,
+        togetherKey: togetherKey?.trim() || undefined,
       }),
     });
     window.clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = (await res.json()) as { audioDataUrl?: string };
-    if (!data.audioDataUrl) return null;
+    if (!res.ok) return { buffer: null, adaptedText: extracted.script };
+    const data = (await res.json()) as {
+      audioDataUrl?: string;
+      adaptedText?: string;
+      languageUsed?: string;
+    };
+    if (!data.audioDataUrl) {
+      return {
+        buffer: null,
+        adaptedText: data.adaptedText || extracted.script,
+        languageUsed: data.languageUsed,
+      };
+    }
     const audioRes = await fetch(data.audioDataUrl);
-    if (!audioRes.ok) return null;
+    if (!audioRes.ok) {
+      return {
+        buffer: null,
+        adaptedText: data.adaptedText || extracted.script,
+        languageUsed: data.languageUsed,
+      };
+    }
     const raw = await audioRes.arrayBuffer();
-    return await decodeCtx.decodeAudioData(raw);
+    const decoded = await decodeCtx.decodeAudioData(raw);
+    return {
+      buffer: decoded,
+      adaptedText: data.adaptedText || extracted.script,
+      languageUsed: data.languageUsed || profile.id,
+    };
   } catch {
-    return null;
+    return { buffer: null, adaptedText: extracted.script };
   }
 }
 
 /**
  * Generates a guaranteed playable WAV soundtrack for ANY generated video:
- * - Always layers natural AI voiceover narration from the prompt (via /api/tts-audio)
- *   even if voiceover toggle is left off, OR mixes user-uploaded music + optional voiceover.
- * - Falls back cleanly to a lush prompt-matched Web Audio ambient synth bed so output is NEVER silent.
+ * - Extracts ONLY quoted character dialogue ("...") or explicit Voiceover box lines.
+ * - Adapts & speaks strictly in the user's selected language & accent (EN, اردو, پنجابی PK, فیصل آبادی, سرائیکی, etc.).
+ * - Falls back cleanly to a prompt-matched ambient synth bed when TTS is unreachable.
  */
 export async function generateUnifiedVideoSoundtrack(params: {
   prompt: string;
+  voiceoverScript?: string;
   durationSeconds?: number;
+  voiceLanguageId?: string;
   voiceLanguageCode?: string;
   voiceoverEnabled?: boolean;
   backgroundMusicFile?: File | null;
   style?: string;
   videoType?: string;
+  geminiKey?: string;
+  groqKey?: string;
+  openRouterKey?: string;
+  togetherKey?: string;
 }): Promise<UnifiedSoundtrackResult> {
   const {
     prompt,
+    voiceoverScript,
     durationSeconds = 6,
+    voiceLanguageId,
     voiceLanguageCode = 'en',
     voiceoverEnabled = false,
     backgroundMusicFile = null,
     style,
     videoType,
+    geminiKey,
+    groqKey,
+    openRouterKey,
+    togetherKey,
   } = params;
 
-  const narrationText = extractCleanNarrationText(prompt);
+  const effectiveLangId = (voiceLanguageId || voiceLanguageCode || 'en').trim();
+  const extracted = extractSpokenScript(prompt, voiceoverScript);
+  let narrationText = extracted.script;
+  let languageUsed = effectiveLangId;
   const mood = inferSoundMood(prompt, style, videoType);
 
   const AudioCtx =
@@ -263,10 +333,31 @@ export async function generateUnifiedVideoSoundtrack(params: {
       }
     }
 
-    // Generate AI prompt voiceover automatically for every video (unless user uploaded custom BGM without voiceover)
-    const shouldFetchTts = voiceoverEnabled || !musicBuffer;
+    // Generate AI voiceover automatically whenever user enabled voiceover, gave dialogue/quotes, or has no custom BGM
+    const shouldFetchTts =
+      voiceoverEnabled ||
+      Boolean(voiceoverScript && voiceoverScript.trim()) ||
+      extracted.mode === 'quoted-dialogue' ||
+      !musicBuffer;
+
     if (shouldFetchTts) {
-      voiceBuffer = await fetchTtsVoiceBuffer(narrationText, voiceLanguageCode, decodeCtx);
+      const ttsResult = await fetchTtsVoiceBuffer({
+        rawPrompt: prompt,
+        explicitDialogue: voiceoverScript,
+        voiceLanguageId: effectiveLangId,
+        decodeCtx,
+        geminiKey,
+        groqKey,
+        openRouterKey,
+        togetherKey,
+      });
+      voiceBuffer = ttsResult.buffer;
+      if (ttsResult.adaptedText) {
+        narrationText = ttsResult.adaptedText;
+      }
+      if (ttsResult.languageUsed) {
+        languageUsed = ttsResult.languageUsed;
+      }
     }
   } finally {
     decodeCtx.close().catch(() => {});
@@ -285,27 +376,27 @@ export async function generateUnifiedVideoSoundtrack(params: {
     musicSrc.buffer = musicBuffer;
     musicSrc.loop = true;
     const musicGain = offline.createGain();
-    musicGain.gain.value = voiceBuffer ? 0.34 : 0.85;
+    musicGain.gain.value = voiceBuffer ? 0.32 : 0.85;
     musicSrc.connect(musicGain);
     musicGain.connect(offline.destination);
     musicSrc.start(0);
     musicSrc.stop(finalDuration);
   } else {
-    // Subtle bed under speech, richer ambient track when TTS unavailable
+    // Keep background bed very gentle when dialogue speech is active so character voice is crystal clear
     renderProceduralAmbientIntoContext(
       offline,
       finalDuration,
       mood,
-      voiceBuffer ? 0.2 : 0.72
+      voiceBuffer ? 0.14 : 0.72
     );
   }
 
-  // 2. Spoken AI voiceover narration
+  // 2. Spoken AI voiceover / dialogue narration
   if (voiceBuffer) {
     const voiceSrc = offline.createBufferSource();
     voiceSrc.buffer = voiceBuffer;
     const voiceGain = offline.createGain();
-    voiceGain.gain.value = 0.96;
+    voiceGain.gain.value = 0.98;
     voiceSrc.connect(voiceGain);
     voiceGain.connect(offline.destination);
     voiceSrc.start(0.15);
@@ -320,6 +411,7 @@ export async function generateUnifiedVideoSoundtrack(params: {
     audioDataUrl,
     hasSpeechTrack: Boolean(voiceBuffer),
     narrationText,
+    languageUsed,
     mood,
     durationSeconds: finalDuration,
   };
@@ -454,6 +546,8 @@ async function muxVideoAndAudioInBrowser(
 export async function muxVideoWithAudioToMp4(params: {
   videoBlob: Blob;
   prompt?: string;
+  voiceoverScript?: string;
+  voiceLanguageId?: string;
   voiceLanguageCode?: string;
   backgroundMusicFile?: File | null;
   voiceoverEnabled?: boolean;
@@ -462,11 +556,19 @@ export async function muxVideoWithAudioToMp4(params: {
   durationSeconds?: number;
   keepExistingAudioIfPresent?: boolean;
   existingAudioWavBlob?: Blob | null;
+  precomputedNarrationText?: string;
+  precomputedHasSpokenTrack?: boolean;
+  geminiKey?: string;
+  groqKey?: string;
+  openRouterKey?: string;
+  togetherKey?: string;
   onProgress?: (percent: number, msg: string) => void;
 }): Promise<MuxMp4Result> {
   const {
     videoBlob,
     prompt = '',
+    voiceoverScript,
+    voiceLanguageId,
     voiceLanguageCode = 'en',
     backgroundMusicFile = null,
     voiceoverEnabled = false,
@@ -475,28 +577,45 @@ export async function muxVideoWithAudioToMp4(params: {
     durationSeconds = 6,
     keepExistingAudioIfPresent = true,
     existingAudioWavBlob = null,
+    precomputedNarrationText,
+    precomputedHasSpokenTrack,
+    geminiKey,
+    groqKey,
+    openRouterKey,
+    togetherKey,
     onProgress,
   } = params;
 
   onProgress?.(91, 'Generating matching AI voiceover & ambient soundtrack...');
 
   let audioWavBlob = existingAudioWavBlob;
-  let hasSpokenTrack = false;
-  let narrationText = extractCleanNarrationText(prompt);
+  let hasSpokenTrack = Boolean(precomputedHasSpokenTrack);
+  let narrationText =
+    precomputedNarrationText || extractCleanNarrationText(prompt, voiceoverScript);
+  let languageUsed = (voiceLanguageId || voiceLanguageCode || 'en').trim();
 
   if (!audioWavBlob) {
     const soundtrack = await generateUnifiedVideoSoundtrack({
       prompt,
+      voiceoverScript,
       durationSeconds,
+      voiceLanguageId,
       voiceLanguageCode,
       voiceoverEnabled,
       backgroundMusicFile,
       style,
       videoType,
+      geminiKey,
+      groqKey,
+      openRouterKey,
+      togetherKey,
     });
     audioWavBlob = soundtrack.wavBlob;
     hasSpokenTrack = soundtrack.hasSpeechTrack;
     narrationText = soundtrack.narrationText;
+    if (soundtrack.languageUsed) {
+      languageUsed = soundtrack.languageUsed;
+    }
   }
 
   onProgress?.(94, 'Muxing video & audio streams into MP4...');
@@ -532,6 +651,7 @@ export async function muxVideoWithAudioToMp4(params: {
           mimeType: data.mimeType || 'video/mp4',
           hasSpokenTrack: data.alreadyHadAudio ? true : hasSpokenTrack,
           narrationText,
+          languageUsed,
           muxedVia: 'ffmpeg',
         };
       }
@@ -547,6 +667,7 @@ export async function muxVideoWithAudioToMp4(params: {
       mimeType: browserMuxed.mimeType,
       hasSpokenTrack,
       narrationText,
+      languageUsed,
       muxedVia: 'browser',
     };
   } catch {
@@ -555,6 +676,7 @@ export async function muxVideoWithAudioToMp4(params: {
       mimeType: videoBlob.type || 'video/mp4',
       hasSpokenTrack: false,
       narrationText,
+      languageUsed,
       muxedVia: 'original',
     };
   }
