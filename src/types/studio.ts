@@ -128,6 +128,10 @@ export interface CreationItem {
   mimeType: string;
   createdAt: number;
   blob?: Blob;
+  hasAudio?: boolean;
+  hasSpokenVoice?: boolean;
+  voiceoverText?: string;
+  voiceoverLang?: string;
 }
 
 export interface GenerationProgress {

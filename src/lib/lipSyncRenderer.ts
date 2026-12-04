@@ -1,4 +1,5 @@
 import { type AspectRatio, type VideoQuality } from '../types/studio';
+import { generateUnifiedVideoSoundtrack } from './videoAudioEngine';
 
 export interface RenderedVideoResult {
   blob: Blob;
@@ -221,16 +222,48 @@ export async function renderCanvasLipSyncVideo({
     }
   }
 
-  // Fallback browser speech synthesis if server TTS MP3 wasn't decoded
-  if (!analyser && speechText?.trim() && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  // Fallback unified AI soundtrack / TTS WAV if explicit audioBlob wasn't decoded
+  if (!analyser) {
     try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(speechText.trim());
-      utterance.lang = speechLocale;
-      utterance.rate = 0.96;
-      window.speechSynthesis.speak(utterance);
+      const fallbackSoundtrack = await generateUnifiedVideoSoundtrack({
+        prompt: speechText?.trim() || 'Talking portrait character speaking naturally',
+        durationSeconds: totalSeconds,
+        voiceLanguageCode: speechLocale.split('-')[0] || 'en',
+        voiceoverEnabled: true,
+      });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      audioContext = new AudioCtx();
+      const decodedFallback = await audioContext.decodeAudioData(
+        await fallbackSoundtrack.wavBlob.arrayBuffer()
+      );
+      totalSeconds = Math.min(28, Math.max(totalSeconds, Number(decodedFallback.duration.toFixed(1))));
+
+      const dest = audioContext.createMediaStreamDestination();
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      timeData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+
+      const gainNode = audioContext.createGain();
+      gainNode.gain.value = 0.95;
+
+      audioSourceNode = audioContext.createBufferSource();
+      audioSourceNode.buffer = decodedFallback;
+      audioSourceNode.connect(analyser);
+      analyser.connect(gainNode);
+      gainNode.connect(dest);
+      audioSourceNode.start(0);
+
+      combinedTracks.push(...dest.stream.getAudioTracks());
     } catch {
-      // Ignore restricted speech synthesis devices
+      if (audioContext) {
+        audioContext.close().catch(() => {});
+        audioContext = null;
+      }
+      analyser = null;
     }
   }
 

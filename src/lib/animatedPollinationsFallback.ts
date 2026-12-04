@@ -13,6 +13,7 @@ import type {
   VideoDuration,
   VideoQuality,
 } from '../types/studio';
+import { generateUnifiedVideoSoundtrack } from './videoAudioEngine';
 
 export interface AnimatedFallbackResult {
   blob: Blob;
@@ -21,6 +22,9 @@ export interface AnimatedFallbackResult {
   width: number;
   height: number;
   scenes?: string[];
+  hasSpokenTrack?: boolean;
+  narrationText?: string;
+  audioWavBlob?: Blob;
 }
 
 export interface AnimatedFallbackParams {
@@ -254,19 +258,33 @@ export async function renderAnimatedPollinationsFallback(
 
   let audioContext: AudioContext | null = null;
   let audioSource: AudioBufferSourceNode | null = null;
+  let soundtrackWavBlob: Blob | undefined;
+  let hasSpokenTrack = false;
+  let narrationText = prompt.trim();
 
-  const attachAudioBuffer = async (
-    audioBufData: ArrayBuffer
-  ): Promise<{ context: AudioContext; source: AudioBufferSourceNode }> => {
+  try {
+    const soundtrack = await generateUnifiedVideoSoundtrack({
+      prompt,
+      durationSeconds: totalSeconds,
+      voiceLanguageCode: voiceTranslateCode,
+      voiceoverEnabled: Boolean(voiceoverEnabled),
+      backgroundMusicFile: backgroundMusicFile ?? null,
+      style,
+      videoType,
+    });
+    soundtrackWavBlob = soundtrack.wavBlob;
+    hasSpokenTrack = soundtrack.hasSpeechTrack;
+    narrationText = soundtrack.narrationText;
+
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctxInstance = new AudioCtx();
     try {
-      const decoded = await ctxInstance.decodeAudioData(audioBufData);
+      const decoded = await ctxInstance.decodeAudioData(await soundtrack.wavBlob.arrayBuffer());
       const dest = ctxInstance.createMediaStreamDestination();
       const gain = ctxInstance.createGain();
-      gain.gain.value = 0.85;
+      gain.gain.value = 0.92;
       const srcNode = ctxInstance.createBufferSource();
       srcNode.buffer = decoded;
       srcNode.loop = true;
@@ -274,41 +292,13 @@ export async function renderAnimatedPollinationsFallback(
       gain.connect(dest);
       srcNode.start(0);
       combinedTracks.push(...dest.stream.getAudioTracks());
-      return { context: ctxInstance, source: srcNode };
-    } catch (err) {
+      audioContext = ctxInstance;
+      audioSource = srcNode;
+    } catch {
       ctxInstance.close().catch(() => {});
-      throw err;
     }
-  };
-
-  if (backgroundMusicFile) {
-    try {
-      const attached = await attachAudioBuffer(await backgroundMusicFile.arrayBuffer());
-      audioContext = attached.context;
-      audioSource = attached.source;
-    } catch {
-      audioContext = null;
-      audioSource = null;
-    }
-  } else if (voiceoverEnabled && prompt.trim()) {
-    try {
-      const res = await fetch('/api/tts-audio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: prompt.trim(), languageCode: voiceTranslateCode }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { audioDataUrl?: string };
-        if (data.audioDataUrl) {
-          const audioResp = await fetch(data.audioDataUrl);
-          const attached = await attachAudioBuffer(await audioResp.arrayBuffer());
-          audioContext = attached.context;
-          audioSource = attached.source;
-        }
-      }
-    } catch {
-      // Silent video fallback if TTS unavailable
-    }
+  } catch {
+    // Fallback gracefully if audio synthesis fails
   }
 
   const finalStream = new MediaStream(combinedTracks);
@@ -439,5 +429,8 @@ export async function renderAnimatedPollinationsFallback(
     width,
     height,
     scenes: sceneDescriptions,
+    hasSpokenTrack,
+    narrationText,
+    audioWavBlob: soundtrackWavBlob,
   };
 }

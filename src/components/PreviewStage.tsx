@@ -7,9 +7,9 @@ import {
   Maximize2,
   Mic,
   Share2,
-  Volume2,
   X,
 } from 'lucide-react';
+import { SyncedVideoPlayer } from './SyncedVideoPlayer';
 import type { UIStrings } from '../lib/i18n';
 import {
   CAMERA_MOTIONS,
@@ -206,34 +206,14 @@ export function PreviewStage({
                   </button>
                 </>
               ) : (
-                <video
-                  key={activeCreation.id}
-                  src={activeCreation.mediaUrl}
-                  controls
-                  autoPlay
-                  loop
-                  muted={
-                    activeCreation.sourceMode !== 'lip-sync' &&
-                    activeCreation.sourceMode !== 'film-director'
-                  }
-                  playsInline
-                  className="h-full w-full object-contain"
-                />
+                <SyncedVideoPlayer creation={activeCreation} />
               )}
 
               {/* Live Engine Badge on Player */}
               {activeCreation.engineLabel && (
-                <div className="pointer-events-none absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-cyan-200 backdrop-blur-sm">
+                <div className="pointer-events-none absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-cyan-200 backdrop-blur-sm">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                   <span>{activeCreation.engineLabel}</span>
-                </div>
-              )}
-
-              {(activeCreation.sourceMode === 'lip-sync' ||
-                activeCreation.sourceMode === 'film-director') && (
-                <div className="pointer-events-none absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-cyan-200 backdrop-blur-sm">
-                  <Volume2 className="h-3.5 w-3.5 text-cyan-300" />
-                  <span>Audio Enabled</span>
                 </div>
               )}
             </div>
@@ -357,11 +337,7 @@ export function PreviewStage({
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 whitespace-nowrap hover:bg-cyan-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
             >
               <Download className="h-3.5 w-3.5" />
-              {activeCreation.kind === 'video'
-                ? (activeCreation.mimeType || '').includes('mp4')
-                  ? 'Download MP4'
-                  : strings.downloadVideoBtn
-                : strings.downloadImageBtn}
+              {activeCreation.kind === 'video' ? 'Download MP4' : strings.downloadImageBtn}
             </button>
           </div>
         </div>

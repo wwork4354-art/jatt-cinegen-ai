@@ -14,6 +14,7 @@ import {
   getWaterfallDimensions,
   sanitizeSafePrompt,
 } from './freeImageWaterfall';
+import { generateUnifiedVideoSoundtrack } from './videoAudioEngine';
 
 export interface LifetimePromptPreset {
   id: string;
@@ -112,6 +113,9 @@ export interface LifetimeVideoResult {
   height: number;
   engineLabel: string;
   scenes?: string[];
+  hasSpokenTrack?: boolean;
+  narrationText?: string;
+  audioWavBlob?: Blob;
 }
 
 interface Particle {
@@ -814,6 +818,9 @@ export async function renderLifetimeFreeVideo(params: {
   captionStyle: LifetimeCaptionStyle;
   soundtrackMood: LifetimeSoundtrackMood;
   keyframeSource: LifetimeKeyframeSource;
+  voiceLanguageCode?: string;
+  voiceoverEnabled?: boolean;
+  backgroundMusicFile?: File | null;
   onFrameCanvas?: (sourceCanvas: HTMLCanvasElement) => void;
   onProgress: (percent: number, statusMessage: string, remainingSeconds?: number) => void;
 }): Promise<LifetimeVideoResult> {
@@ -829,6 +836,9 @@ export async function renderLifetimeFreeVideo(params: {
     captionStyle,
     soundtrackMood,
     keyframeSource,
+    voiceLanguageCode = 'en',
+    voiceoverEnabled = false,
+    backgroundMusicFile = null,
     onFrameCanvas,
     onProgress,
   } = params;
@@ -909,6 +919,50 @@ export async function renderLifetimeFreeVideo(params: {
   const synthTrack = startWebAudioSynthTrack(soundtrackMood, totalSeconds);
   if (synthTrack) {
     combinedTracks.push(...synthTrack.stream.getAudioTracks());
+  }
+
+  let extraAudioCtx: AudioContext | null = null;
+  let extraAudioSrc: AudioBufferSourceNode | null = null;
+  let soundtrackWavBlob: Blob | undefined;
+  let hasSpokenTrack = false;
+  let narrationText = prompt.trim();
+
+  try {
+    const soundtrack = await generateUnifiedVideoSoundtrack({
+      prompt,
+      durationSeconds: totalSeconds,
+      voiceLanguageCode,
+      voiceoverEnabled,
+      backgroundMusicFile,
+      style,
+    });
+    soundtrackWavBlob = soundtrack.wavBlob;
+    hasSpokenTrack = soundtrack.hasSpeechTrack;
+    narrationText = soundtrack.narrationText;
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctxInstance = new AudioCtx();
+    try {
+      const decoded = await ctxInstance.decodeAudioData(await soundtrack.wavBlob.arrayBuffer());
+      const dest = ctxInstance.createMediaStreamDestination();
+      const gain = ctxInstance.createGain();
+      gain.gain.value = synthTrack ? 0.72 : 0.92;
+      const srcNode = ctxInstance.createBufferSource();
+      srcNode.buffer = decoded;
+      srcNode.loop = true;
+      srcNode.connect(gain);
+      gain.connect(dest);
+      srcNode.start(0);
+      combinedTracks.push(...dest.stream.getAudioTracks());
+      extraAudioCtx = ctxInstance;
+      extraAudioSrc = srcNode;
+    } catch {
+      ctxInstance.close().catch(() => {});
+    }
+  } catch {
+    // Keep synth track if TTS unavailable
   }
 
   const finalStream = new MediaStream(combinedTracks);
@@ -1022,6 +1076,16 @@ export async function renderLifetimeFreeVideo(params: {
       recorder.stop();
     }
     synthTrack?.stop();
+    if (extraAudioSrc) {
+      try {
+        extraAudioSrc.stop();
+      } catch {
+        // Ignore already stopped
+      }
+    }
+    if (extraAudioCtx) {
+      extraAudioCtx.close().catch(() => {});
+    }
     for (const track of videoStream.getTracks()) {
       track.stop();
     }
@@ -1041,5 +1105,8 @@ export async function renderLifetimeFreeVideo(params: {
       ? 'Jatt AI Motion Studio (Keyless AI + Canvas)'
       : 'Jatt AI Motion Studio (Offline Canvas)',
     scenes: sceneVariants,
+    hasSpokenTrack,
+    narrationText,
+    audioWavBlob: soundtrackWavBlob,
   };
 }

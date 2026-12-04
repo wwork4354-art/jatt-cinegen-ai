@@ -41,6 +41,10 @@ export async function saveCreation(item: CreationItem): Promise<void> {
     mimeType: item.mimeType,
     createdAt: item.createdAt,
     blob: item.blob,
+    hasAudio: item.hasAudio,
+    hasSpokenVoice: item.hasSpokenVoice,
+    voiceoverText: item.voiceoverText,
+    voiceoverLang: item.voiceoverLang,
     mediaDataUrl: item.blob ? undefined : item.mediaUrl,
   };
 

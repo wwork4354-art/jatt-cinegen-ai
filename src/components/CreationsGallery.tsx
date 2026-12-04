@@ -207,8 +207,8 @@ export function CreationsGallery({
                     <button
                       type="button"
                       onClick={() => onDownload(item)}
-                      title="Download Full HD"
-                      aria-label="Download Full HD"
+                      title={item.kind === 'video' ? 'Download MP4 with Audio' : 'Download Full HD'}
+                      aria-label={item.kind === 'video' ? 'Download MP4 with Audio' : 'Download Full HD'}
                       className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200 transition-colors"
                     >
                       <Download className="h-3.5 w-3.5" />

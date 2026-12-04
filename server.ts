@@ -1,9 +1,12 @@
 import 'dotenv/config';
 import express from 'express';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   generateLipSyncVideo,
@@ -326,6 +329,7 @@ async function startServer() {
       '/api/transcribe-audio',
       '/api/expand-scenes',
       '/api/generate',
+      '/api/media',
       '/api/tts-audio',
       '/api/check-backend',
     ],
@@ -2225,6 +2229,194 @@ async function startServer() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Proxy error.';
       res.status(500).json({ error: msg });
+    }
+  });
+
+  // 4. Mux Video + AI Voiceover / Ambient Audio into Playable MP4 (H.264 + AAC)
+  const execFileAsync = promisify(execFile);
+  app.post('/api/media/mux-mp4-audio', async (req, res) => {
+    const body = (req.body || {}) as {
+      videoBase64?: string;
+      videoMimeType?: string;
+      audioBase64?: string;
+      audioMimeType?: string;
+      keepExistingAudioIfPresent?: boolean;
+    };
+
+    const rawVideoB64 = typeof body.videoBase64 === 'string' ? body.videoBase64.trim() : '';
+    const rawAudioB64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    if (!rawVideoB64) {
+      res.status(400).json({ error: 'Video payload is required.' });
+      return;
+    }
+
+    const cleanVideoB64 = rawVideoB64.includes(',') ? rawVideoB64.split(',').pop() || '' : rawVideoB64;
+    const cleanAudioB64 = rawAudioB64.includes(',') ? rawAudioB64.split(',').pop() || '' : rawAudioB64;
+    const videoBuf = Buffer.from(cleanVideoB64, 'base64');
+    const audioBuf = cleanAudioB64 ? Buffer.from(cleanAudioB64, 'base64') : null;
+
+    if (videoBuf.byteLength < 1000 || videoBuf.byteLength > 36 * 1024 * 1024) {
+      res.status(400).json({ error: 'Video size is invalid or exceeds 36 MB limit.' });
+      return;
+    }
+    if (audioBuf && (audioBuf.byteLength < 256 || audioBuf.byteLength > 15 * 1024 * 1024)) {
+      res.status(400).json({ error: 'Audio track size is invalid or exceeds 15 MB limit.' });
+      return;
+    }
+
+    const videoMime = String(body.videoMimeType || 'video/mp4').toLowerCase();
+    const audioMime = String(body.audioMimeType || 'audio/wav').toLowerCase();
+    const videoExt = videoMime.includes('webm')
+      ? 'webm'
+      : videoMime.includes('quicktime')
+      ? 'mov'
+      : 'mp4';
+    const audioExt = audioMime.includes('mpeg') || audioMime.includes('mp3')
+      ? 'mp3'
+      : audioMime.includes('ogg')
+      ? 'ogg'
+      : audioMime.includes('webm')
+      ? 'webm'
+      : 'wav';
+
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jatt-mux-'));
+    const resolveSafeTmp = (name: string) => {
+      const target = path.resolve(tmpDir, name);
+      if (!target.startsWith(tmpDir + path.sep)) {
+        throw new Error('Unsafe temp path.');
+      }
+      return target;
+    };
+
+    try {
+      const inVideoPath = resolveSafeTmp(`input.${videoExt}`);
+      const inAudioPath = audioBuf ? resolveSafeTmp(`audio.${audioExt}`) : null;
+      const outVideoPath = resolveSafeTmp('output.mp4');
+
+      await fs.promises.writeFile(inVideoPath, videoBuf);
+      if (inAudioPath && audioBuf) {
+        await fs.promises.writeFile(inAudioPath, audioBuf);
+      }
+
+      // Inspect streams with ffprobe
+      let videoCodec = '';
+      let hasAudioStream = false;
+      try {
+        const probe = await execFileAsync(
+          'ffprobe',
+          [
+            '-v',
+            'error',
+            '-show_entries',
+            'stream=codec_type,codec_name',
+            '-of',
+            'json',
+            inVideoPath,
+          ],
+          { timeout: 10000 }
+        );
+        const parsed = JSON.parse(probe.stdout || '{}') as {
+          streams?: Array<{ codec_type?: string; codec_name?: string }>;
+        };
+        for (const st of parsed.streams || []) {
+          if (st.codec_type === 'video' && !videoCodec) {
+            videoCodec = String(st.codec_name || '').toLowerCase();
+          }
+          if (st.codec_type === 'audio') {
+            hasAudioStream = true;
+          }
+        }
+      } catch {
+        // Proceed with standard transcode if ffprobe unavailable
+      }
+
+      const keepExisting = body.keepExistingAudioIfPresent !== false;
+      // Fast short-circuit if already H.264 MP4 with existing audio track and keeping existing audio
+      if (videoExt === 'mp4' && videoCodec === 'h264' && hasAudioStream && keepExisting) {
+        res.json({
+          videoBase64: videoBuf.toString('base64'),
+          mimeType: 'video/mp4',
+          alreadyHadAudio: true,
+        });
+        return;
+      }
+
+      const canCopyVideo = videoCodec === 'h264';
+      const ffmpegArgs: string[] = ['-y', '-i', inVideoPath];
+
+      if (hasAudioStream && (keepExisting || !inAudioPath)) {
+        ffmpegArgs.push(
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0',
+          ...(canCopyVideo
+            ? ['-c:v', 'copy']
+            : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']),
+          '-c:a',
+          'aac',
+          '-b:a',
+          '160k',
+          '-movflags',
+          '+faststart',
+          outVideoPath
+        );
+      } else if (inAudioPath) {
+        ffmpegArgs.push(
+          '-stream_loop',
+          '-1',
+          '-i',
+          inAudioPath,
+          '-map',
+          '0:v:0',
+          '-map',
+          '1:a:0',
+          ...(canCopyVideo
+            ? ['-c:v', 'copy']
+            : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']),
+          '-c:a',
+          'aac',
+          '-b:a',
+          '160k',
+          '-shortest',
+          '-movflags',
+          '+faststart',
+          outVideoPath
+        );
+      } else {
+        ffmpegArgs.push(
+          '-f',
+          'lavfi',
+          '-i',
+          'anullsrc=channel_layout=mono:sample_rate=22050',
+          '-map',
+          '0:v:0',
+          '-map',
+          '1:a:0',
+          ...(canCopyVideo
+            ? ['-c:v', 'copy']
+            : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']),
+          '-c:a',
+          'aac',
+          '-shortest',
+          '-movflags',
+          '+faststart',
+          outVideoPath
+        );
+      }
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 45000 });
+      const outBuf = await fs.promises.readFile(outVideoPath);
+      res.json({
+        videoBase64: outBuf.toString('base64'),
+        mimeType: 'video/mp4',
+        alreadyHadAudio: hasAudioStream && keepExisting,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'MP4 audio muxing failed.';
+      res.status(500).json({ error: redactSecrets(msg) });
+    } finally {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 

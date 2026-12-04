@@ -28,6 +28,7 @@ import {
 import { renderFilmDirectorSequence } from './lib/filmDirectorEngine';
 import { compressAudioPayloadIfNeeded, compressImageDataUrl } from './lib/payloadCompressor';
 import { renderAnimatedPollinationsFallback } from './lib/animatedPollinationsFallback';
+import { muxVideoWithAudioToMp4 } from './lib/videoAudioEngine';
 import {
   enhanceTextToVideoPromptFraming,
   type VideoContentTypeId,
@@ -1147,7 +1148,15 @@ export default function App() {
                     break;
                   }
                   const blob = await mediaRes.blob();
-                  const mediaUrl = URL.createObjectURL(blob);
+                  const muxed = await muxVideoWithAudioToMp4({
+                    videoBlob: blob,
+                    prompt: displayLabel,
+                    voiceLanguageCode: activeVoice.translateHintCode,
+                    voiceoverEnabled: true,
+                    durationSeconds: 8,
+                    keepExistingAudioIfPresent: true,
+                  });
+                  const mediaUrl = URL.createObjectURL(muxed.blob);
 
                   const item: CreationItem = {
                     id: crypto.randomUUID(),
@@ -1162,9 +1171,13 @@ export default function App() {
                     quality,
                     engineLabel: evt.providerLabel || 'Rendered via HF Lip-Sync GPU',
                     mediaUrl,
-                    mimeType: evt.mimeType || 'video/mp4',
+                    mimeType: muxed.mimeType,
                     createdAt: Date.now(),
-                    blob,
+                    blob: muxed.blob,
+                    hasAudio: true,
+                    hasSpokenVoice: true,
+                    voiceoverText: displayLabel,
+                    voiceoverLang: activeVoice.speechCode,
                   };
 
                   await persistNewCreation(item);
@@ -1205,6 +1218,15 @@ export default function App() {
           });
 
           if (directLipSync) {
+            const muxed = await muxVideoWithAudioToMp4({
+              videoBlob: directLipSync.blob,
+              prompt: displayLabel,
+              voiceLanguageCode: activeVoice.translateHintCode,
+              voiceoverEnabled: true,
+              durationSeconds: 8,
+              keepExistingAudioIfPresent: true,
+            });
+            URL.revokeObjectURL(directLipSync.mediaUrl);
             const item: CreationItem = {
               id: crypto.randomUUID(),
               kind: 'video',
@@ -1217,10 +1239,14 @@ export default function App() {
               duration,
               quality,
               engineLabel: directLipSync.engineLabel,
-              mediaUrl: directLipSync.mediaUrl,
-              mimeType: directLipSync.mimeType,
+              mediaUrl: URL.createObjectURL(muxed.blob),
+              mimeType: muxed.mimeType,
               createdAt: Date.now(),
-              blob: directLipSync.blob,
+              blob: muxed.blob,
+              hasAudio: true,
+              hasSpokenVoice: true,
+              voiceoverText: displayLabel,
+              voiceoverLang: activeVoice.speechCode,
             };
             await persistNewCreation(item);
             return;
@@ -1275,6 +1301,16 @@ export default function App() {
         },
       });
 
+      const muxedLip = await muxVideoWithAudioToMp4({
+        videoBlob: rendered.blob,
+        prompt: displayLabel,
+        voiceLanguageCode: activeVoice.translateHintCode,
+        voiceoverEnabled: true,
+        durationSeconds: 8,
+        keepExistingAudioIfPresent: true,
+      });
+      URL.revokeObjectURL(rendered.mediaUrl);
+
       const item: CreationItem = {
         id: crypto.randomUUID(),
         kind: 'video',
@@ -1287,10 +1323,14 @@ export default function App() {
         duration,
         quality,
         engineLabel: 'Rendered via CineGen Lip-Sync Animator',
-        mediaUrl: rendered.mediaUrl,
-        mimeType: rendered.mimeType,
+        mediaUrl: URL.createObjectURL(muxedLip.blob),
+        mimeType: muxedLip.mimeType,
         createdAt: Date.now(),
-        blob: rendered.blob,
+        blob: muxedLip.blob,
+        hasAudio: true,
+        hasSpokenVoice: true,
+        voiceoverText: displayLabel,
+        voiceoverLang: activeVoice.speechCode,
       };
 
       await persistNewCreation(item);
@@ -1461,8 +1501,25 @@ export default function App() {
                   streamDone = true;
                   break;
                 }
-                const blob = await mediaRes.blob();
-                const mediaUrl = URL.createObjectURL(blob);
+                const rawBlob = await mediaRes.blob();
+                const activeVoice = getVoiceLanguageById(voiceLanguageId);
+                const muxed = await muxVideoWithAudioToMp4({
+                  videoBlob: rawBlob,
+                  prompt: trimmedPrompt,
+                  voiceLanguageCode: activeVoice.translateHintCode,
+                  voiceoverEnabled,
+                  backgroundMusicFile,
+                  style: stylePreset,
+                  videoType,
+                  durationSeconds: duration === '5s' ? 5 : 10,
+                  keepExistingAudioIfPresent: !voiceoverEnabled && !backgroundMusicFile,
+                  onProgress: (pct, msg) => {
+                    setProgress((prev) =>
+                      prev.active ? { ...prev, percent: pct, statusMessage: msg } : prev
+                    );
+                  },
+                });
+                const mediaUrl = URL.createObjectURL(muxed.blob);
 
                 const item: CreationItem = {
                   id: crypto.randomUUID(),
@@ -1478,9 +1535,13 @@ export default function App() {
                   quality,
                   engineLabel: evt.providerLabel || 'Rendered via Pollinations.ai Video',
                   mediaUrl,
-                  mimeType: evt.mimeType || 'video/mp4',
+                  mimeType: muxed.mimeType,
                   createdAt: Date.now(),
-                  blob,
+                  blob: muxed.blob,
+                  hasAudio: true,
+                  hasSpokenVoice: muxed.hasSpokenTrack,
+                  voiceoverText: muxed.narrationText,
+                  voiceoverLang: activeVoice.speechCode,
                 };
 
                 await persistNewCreation(item);
@@ -1527,6 +1588,24 @@ export default function App() {
         });
 
         if (directResult) {
+          const activeVoice = getVoiceLanguageById(voiceLanguageId);
+          const muxed = await muxVideoWithAudioToMp4({
+            videoBlob: directResult.blob,
+            prompt: trimmedPrompt,
+            voiceLanguageCode: activeVoice.translateHintCode,
+            voiceoverEnabled,
+            backgroundMusicFile,
+            style: stylePreset,
+            videoType,
+            durationSeconds: duration === '5s' ? 5 : 10,
+            keepExistingAudioIfPresent: !voiceoverEnabled && !backgroundMusicFile,
+            onProgress: (pct, msg) => {
+              setProgress((prev) =>
+                prev.active ? { ...prev, percent: pct, statusMessage: msg } : prev
+              );
+            },
+          });
+          URL.revokeObjectURL(directResult.mediaUrl);
           const item: CreationItem = {
             id: crypto.randomUUID(),
             kind: 'video',
@@ -1540,10 +1619,14 @@ export default function App() {
             cameraMotion,
             quality,
             engineLabel: directResult.engineLabel,
-            mediaUrl: directResult.mediaUrl,
-            mimeType: directResult.mimeType,
+            mediaUrl: URL.createObjectURL(muxed.blob),
+            mimeType: muxed.mimeType,
             createdAt: Date.now(),
-            blob: directResult.blob,
+            blob: muxed.blob,
+            hasAudio: true,
+            hasSpokenVoice: muxed.hasSpokenTrack,
+            voiceoverText: muxed.narrationText,
+            voiceoverLang: activeVoice.speechCode,
           };
 
           await persistNewCreation(item);
@@ -1608,6 +1691,25 @@ export default function App() {
           },
         });
 
+        const muxedFallback = await muxVideoWithAudioToMp4({
+          videoBlob: fallbackResult.blob,
+          prompt: trimmedPrompt,
+          voiceLanguageCode: activeVoice.translateHintCode,
+          voiceoverEnabled,
+          backgroundMusicFile,
+          style: stylePreset,
+          videoType,
+          durationSeconds: duration === '5s' ? 5 : 15,
+          keepExistingAudioIfPresent: true,
+          existingAudioWavBlob: fallbackResult.audioWavBlob,
+          onProgress: (pct, msg) => {
+            setProgress((prev) =>
+              prev.active ? { ...prev, percent: pct, statusMessage: msg } : prev
+            );
+          },
+        });
+        URL.revokeObjectURL(fallbackResult.mediaUrl);
+
         const fallbackItem: CreationItem = {
           id: crypto.randomUUID(),
           kind: 'video',
@@ -1622,10 +1724,14 @@ export default function App() {
           quality,
           engineLabel: 'Fallback: Animated Pollinations AI',
           scenes: fallbackResult.scenes,
-          mediaUrl: fallbackResult.mediaUrl,
-          mimeType: fallbackResult.mimeType,
+          mediaUrl: URL.createObjectURL(muxedFallback.blob),
+          mimeType: muxedFallback.mimeType,
           createdAt: Date.now(),
-          blob: fallbackResult.blob,
+          blob: muxedFallback.blob,
+          hasAudio: true,
+          hasSpokenVoice: Boolean(fallbackResult.hasSpokenTrack),
+          voiceoverText: fallbackResult.narrationText || trimmedPrompt,
+          voiceoverLang: activeVoice.speechCode,
         };
 
         await persistNewCreation(fallbackItem);
@@ -1724,6 +1830,7 @@ export default function App() {
 
     startTimer('Starting Jatt AI Motion Studio...');
     try {
+      const activeVoice = getVoiceLanguageById(voiceLanguageId);
       const rendered = await renderLifetimeFreeVideo({
         prompt: trimmedPrompt,
         captionText: captionSafety.sanitized,
@@ -1736,6 +1843,9 @@ export default function App() {
         captionStyle: lifetimeCaptionStyle,
         soundtrackMood: lifetimeSoundtrackMood,
         keyframeSource: lifetimeKeyframeSource,
+        voiceLanguageCode: activeVoice.translateHintCode,
+        voiceoverEnabled,
+        backgroundMusicFile,
         onFrameCanvas: (sourceCanvas) => {
           setIsLivePreviewActive((prev) => (prev ? prev : true));
           const target = liveCanvasRef.current;
@@ -1763,6 +1873,22 @@ export default function App() {
         },
       });
 
+      const muxedMotion = await muxVideoWithAudioToMp4({
+        videoBlob: rendered.blob,
+        prompt: trimmedPrompt,
+        voiceLanguageCode: activeVoice.translateHintCode,
+        voiceoverEnabled,
+        backgroundMusicFile,
+        style: stylePreset,
+        durationSeconds: duration === '5s' ? 5 : 15,
+        keepExistingAudioIfPresent: true,
+        existingAudioWavBlob: rendered.audioWavBlob,
+        onProgress: (pct, msg) => {
+          setProgress((p) => (p.active ? { ...p, percent: pct, statusMessage: msg } : p));
+        },
+      });
+      URL.revokeObjectURL(rendered.mediaUrl);
+
       const item: CreationItem = {
         id: crypto.randomUUID(),
         kind: 'video',
@@ -1777,10 +1903,14 @@ export default function App() {
         quality,
         engineLabel: rendered.engineLabel,
         scenes: rendered.scenes,
-        mediaUrl: rendered.mediaUrl,
-        mimeType: rendered.mimeType,
+        mediaUrl: URL.createObjectURL(muxedMotion.blob),
+        mimeType: muxedMotion.mimeType,
         createdAt: Date.now(),
-        blob: rendered.blob,
+        blob: muxedMotion.blob,
+        hasAudio: true,
+        hasSpokenVoice: Boolean(rendered.hasSpokenTrack),
+        voiceoverText: rendered.narrationText || trimmedPrompt,
+        voiceoverLang: activeVoice.speechCode,
       };
 
       await persistNewCreation(item);
@@ -1879,6 +2009,17 @@ export default function App() {
       const firstLine =
         shotsToRender.find((s) => s.dialogue.trim())?.dialogue.trim() ||
         'Multi-Character Film Scene';
+      const muxedFilm = await muxVideoWithAudioToMp4({
+        videoBlob: rendered.blob,
+        prompt: firstLine,
+        voiceoverEnabled: true,
+        keepExistingAudioIfPresent: true,
+        onProgress: (pct, msg) => {
+          setProgress((p) => (p.active ? { ...p, percent: pct, statusMessage: msg } : p));
+        },
+      });
+      URL.revokeObjectURL(rendered.mediaUrl);
+
       const item: CreationItem = {
         id: crypto.randomUUID(),
         kind: 'video',
@@ -1894,10 +2035,13 @@ export default function App() {
           ? 'Film Director · Multi-Cast Lip-Sync (Cloud + Canvas)'
           : 'Film Director · Multi-Cast Lip-Sync Studio',
         scenes: rendered.scenes,
-        mediaUrl: rendered.mediaUrl,
-        mimeType: rendered.mimeType,
+        mediaUrl: URL.createObjectURL(muxedFilm.blob),
+        mimeType: muxedFilm.mimeType,
         createdAt: Date.now(),
-        blob: rendered.blob,
+        blob: muxedFilm.blob,
+        hasAudio: true,
+        hasSpokenVoice: true,
+        voiceoverText: firstLine,
       };
 
       await persistNewCreation(item);
@@ -2107,10 +2251,40 @@ export default function App() {
         statusMessage: 'Preparing video playback...',
       }));
 
+      const activeVoice = getVoiceLanguageById(voiceLanguageId);
       let blob: Blob | undefined;
       let mediaUrl = data.videoUrl ?? '';
+      let finalMime = data.mimeType ?? 'video/mp4';
+      let hasSpokenVoice = false;
+      let voiceoverText = trimmedPrompt;
+
       if (data.videoDataUrl) {
         blob = dataUrlToBlob(data.videoDataUrl);
+      } else if (mediaUrl) {
+        try {
+          const remoteRes = await fetch(mediaUrl);
+          if (remoteRes.ok) blob = await remoteRes.blob();
+        } catch {
+          // Remote CORS video URL retained as fallback
+        }
+      }
+
+      if (blob) {
+        const muxedCustom = await muxVideoWithAudioToMp4({
+          videoBlob: blob,
+          prompt: trimmedPrompt,
+          voiceLanguageCode: activeVoice.translateHintCode,
+          voiceoverEnabled,
+          backgroundMusicFile,
+          style: stylePreset,
+          videoType,
+          durationSeconds: duration === '5s' ? 5 : 10,
+          keepExistingAudioIfPresent: !voiceoverEnabled && !backgroundMusicFile,
+        });
+        blob = muxedCustom.blob;
+        finalMime = muxedCustom.mimeType;
+        hasSpokenVoice = muxedCustom.hasSpokenTrack;
+        voiceoverText = muxedCustom.narrationText;
         mediaUrl = URL.createObjectURL(blob);
       }
 
@@ -2147,9 +2321,13 @@ export default function App() {
         quality,
         engineLabel: 'Custom Backend API',
         mediaUrl,
-        mimeType: data.mimeType ?? 'video/mp4',
+        mimeType: finalMime,
         createdAt: Date.now(),
         blob,
+        hasAudio: Boolean(blob),
+        hasSpokenVoice,
+        voiceoverText,
+        voiceoverLang: activeVoice.speechCode,
       };
 
       await persistNewCreation(item);
@@ -2165,42 +2343,60 @@ export default function App() {
     }
   };
 
-  const handleDownload = useCallback(async (item: CreationItem) => {
-    const safeMime = item.mimeType || '';
-    const ext =
-      item.kind === 'image'
-        ? safeMime.includes('png')
-          ? 'png'
-          : 'jpg'
-        : safeMime.includes('mp4')
-        ? 'mp4'
-        : 'webm';
-    const filename = `jatt-cinegen-ai-${item.kind}-${item.width}x${item.height}.${ext}`;
+  const handleDownload = useCallback(
+    async (item: CreationItem) => {
+      const safeMime = item.mimeType || '';
+      const activeVoice = getVoiceLanguageById(voiceLanguageId);
 
-    try {
-      const resolvedBlob: Blob =
-        item.blob ??
-        (await fetch(item.mediaUrl).then((r) => {
-          if (!r.ok) {
-            throw new Error('Failed to fetch media for download.');
+      try {
+        let resolvedBlob: Blob =
+          item.blob ??
+          (await fetch(item.mediaUrl).then((r) => {
+            if (!r.ok) {
+              throw new Error('Failed to fetch media for download.');
+            }
+            return r.blob();
+          }));
+
+        let ext: string;
+        if (item.kind === 'image') {
+          ext = safeMime.includes('png') ? 'png' : 'jpg';
+        } else {
+          // Guarantee downloaded video is MP4 with muxed AI voiceover / audio stream
+          const needsAudioMux = !safeMime.includes('mp4') || item.hasAudio !== true;
+          if (needsAudioMux) {
+            const muxed = await muxVideoWithAudioToMp4({
+              videoBlob: resolvedBlob,
+              prompt: item.prompt,
+              voiceLanguageCode:
+                item.voiceoverLang?.split('-')[0] || activeVoice.translateHintCode,
+              voiceoverEnabled: true,
+              style: item.style,
+              durationSeconds: item.duration === '5s' ? 5 : 10,
+              keepExistingAudioIfPresent: item.hasAudio === true,
+            });
+            resolvedBlob = muxed.blob;
           }
-          return r.blob();
-        }));
+          ext = (resolvedBlob.type || safeMime).includes('webm') ? 'webm' : 'mp4';
+        }
 
-      const objectUrl = URL.createObjectURL(resolvedBlob);
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2500);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Could not download asset.'
-      );
-    }
-  }, []);
+        const filename = `jatt-cinegen-ai-${item.kind}-${item.width}x${item.height}.${ext}`;
+        const objectUrl = URL.createObjectURL(resolvedBlob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2500);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Could not download asset.'
+        );
+      }
+    },
+    [voiceLanguageId]
+  );
 
   const handleDeleteCreation = useCallback(
     async (id: string) => {
