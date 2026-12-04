@@ -23,18 +23,27 @@ export function sanitizeSafePrompt(rawPrompt: string): string {
   return collapsed.slice(0, 560).trim();
 }
 
-export function getWaterfallDimensions(aspectRatio: AspectRatio): {
+export function getWaterfallDimensions(
+  aspectRatio: AspectRatio,
+  highRes = false
+): {
   fetchWidth: number;
   fetchHeight: number;
 } {
-  // Keep 1:1 at 768x768 (not 1024x1024) so Pollinations' 1024x1024 error banners are always caught.
+  // Keep 1:1 away from 1024x1024 so Pollinations' 1024x1024 error banners are always caught.
   if (aspectRatio === '9:16') {
-    return { fetchWidth: 576, fetchHeight: 1024 };
+    return highRes
+      ? { fetchWidth: 810, fetchHeight: 1440 }
+      : { fetchWidth: 576, fetchHeight: 1024 };
   }
   if (aspectRatio === '1:1') {
-    return { fetchWidth: 768, fetchHeight: 768 };
+    return highRes
+      ? { fetchWidth: 1080, fetchHeight: 1080 }
+      : { fetchWidth: 768, fetchHeight: 768 };
   }
-  return { fetchWidth: 1024, fetchHeight: 576 };
+  return highRes
+    ? { fetchWidth: 1440, fetchHeight: 810 }
+    : { fetchWidth: 1024, fetchHeight: 576 };
 }
 
 function loadImageFromObjectUrl(url: string, timeoutMs = 15000): Promise<HTMLImageElement> {
@@ -254,9 +263,10 @@ async function fetchRealPhotoFallbackList(
   prompt: string,
   aspectRatio: AspectRatio,
   count: number,
-  onStatus?: (msg: string) => void
+  onStatus?: (msg: string) => void,
+  highRes = false
 ): Promise<FetchedAiImageResult[]> {
-  const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio);
+  const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio, highRes);
   const results: FetchedAiImageResult[] = [];
 
   onStatus?.('Searching real HD photography matching prompt keywords...');
@@ -579,9 +589,18 @@ async function tryPollinationsKeyframe(params: {
   videoType?: VideoContentTypeId;
   seed: number;
   preferTurboFirst?: boolean;
+  highRes?: boolean;
 }): Promise<FastKeyframeResult | null> {
-  const { scenePrompt, aspectRatio, style, videoType, seed, preferTurboFirst } = params;
-  const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio);
+  const {
+    scenePrompt,
+    aspectRatio,
+    style,
+    videoType,
+    seed,
+    preferTurboFirst,
+    highRes = false,
+  } = params;
+  const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio, highRes);
   const skipConflictingCartoonSuffix =
     videoType === 'realistic-asli' && (style === 'anime' || style === '3d-render');
   const styleSuffix = skipConflictingCartoonSuffix ? '' : STYLE_PROMPT_SUFFIX[style] ?? '';
@@ -613,7 +632,7 @@ async function tryPollinationsKeyframe(params: {
         fetchHeight,
         true,
         attempt.label,
-        10000
+        10500
       );
       return {
         img: result.img,
@@ -628,59 +647,63 @@ async function tryPollinationsKeyframe(params: {
   return null;
 }
 
-export async function fetchThreeVideoKeyframesParallel(params: {
+export async function fetchMultiSceneKeyframesParallel(params: {
   basePrompt: string;
-  scenePrompts: [string, string, string];
+  scenePrompts: string[];
   aspectRatio: AspectRatio;
   style: StylePresetId;
   videoType?: VideoContentTypeId;
+  highRes?: boolean;
   onStatus?: (msg: string) => void;
-}): Promise<[FastKeyframeResult, FastKeyframeResult, FastKeyframeResult]> {
-  const { basePrompt, scenePrompts, aspectRatio, style, videoType, onStatus } = params;
+}): Promise<FastKeyframeResult[]> {
+  const {
+    basePrompt,
+    scenePrompts,
+    aspectRatio,
+    style,
+    videoType,
+    highRes = false,
+    onStatus,
+  } = params;
+  const targetCount = Math.max(1, scenePrompts.length);
   const baseSeed = Math.floor(100000 + Math.random() * 8999999);
 
-  onStatus?.('Generating 3 distinct AI cinematic frames (Pollinations Flux & Turbo)...');
+  onStatus?.(
+    `Generating ${targetCount} distinct ${highRes ? '4K-ready ' : ''}AI cinematic scenes in parallel...`
+  );
 
-  const [ai1, ai2, ai3] = await Promise.all([
-    tryPollinationsKeyframe({
-      scenePrompt: scenePrompts[0],
-      aspectRatio,
-      style,
-      videoType,
-      seed: baseSeed,
-      preferTurboFirst: false,
-    }),
-    tryPollinationsKeyframe({
-      scenePrompt: scenePrompts[1],
-      aspectRatio,
-      style,
-      videoType,
-      seed: baseSeed + 137,
-      preferTurboFirst: true,
-    }),
-    tryPollinationsKeyframe({
-      scenePrompt: scenePrompts[2],
-      aspectRatio,
-      style,
-      videoType,
-      seed: baseSeed + 293,
-      preferTurboFirst: false,
-    }),
-  ]);
+  const aiFrames = await Promise.all(
+    scenePrompts.map((scenePrompt, idx) =>
+      tryPollinationsKeyframe({
+        scenePrompt,
+        aspectRatio,
+        style,
+        videoType,
+        seed: baseSeed + idx * 137,
+        preferTurboFirst: idx % 2 === 1,
+        highRes,
+      })
+    )
+  );
 
-  const validAi = [ai1, ai2, ai3].filter((item): item is FastKeyframeResult => Boolean(item));
-  if (validAi.length === 3) {
-    return [validAi[0], validAi[1], validAi[2]];
+  const validAi = aiFrames.filter((item): item is FastKeyframeResult => Boolean(item));
+  if (validAi.length >= targetCount) {
+    return validAi.slice(0, targetCount);
   }
 
-  // Fill any missing slots using real HD photography matching prompt keywords (never show error banners)
-  const needed = 3 - validAi.length;
+  const needed = targetCount - validAi.length;
   onStatus?.(
     validAi.length > 0
-      ? 'Completing 3-scene storyboard with matching HD photography...'
-      : 'Loading 3 high-detail cinematic scenes matching your prompt...'
+      ? `Completing ${targetCount}-scene storyboard with matching HD photography...`
+      : `Loading ${targetCount} high-detail cinematic scenes matching your prompt...`
   );
-  const photos = await fetchRealPhotoFallbackList(basePrompt, aspectRatio, needed, onStatus);
+  const photos = await fetchRealPhotoFallbackList(
+    basePrompt,
+    aspectRatio,
+    needed,
+    onStatus,
+    highRes
+  );
   const photoFrames: FastKeyframeResult[] = photos.map((p) => ({
     img: p.img,
     objectUrl: p.objectUrl,
@@ -688,19 +711,38 @@ export async function fetchThreeVideoKeyframesParallel(params: {
   }));
 
   const combined = [...validAi, ...photoFrames];
-  if (combined.length >= 3) {
-    return [combined[0], combined[1], combined[2]];
-  }
-  if (combined.length === 2) {
-    return [combined[0], combined[1], combined[0]];
-  }
-  if (combined.length === 1) {
-    return [combined[0], combined[0], combined[0]];
+  if (combined.length === 0) {
+    throw new Error(
+      'Unable to load AI scenes or HD photography right now. Please check your internet connection and try again.'
+    );
   }
 
-  throw new Error(
-    'Unable to load AI scenes or HD photography right now. Please check your internet connection and try again.'
-  );
+  const output: FastKeyframeResult[] = [];
+  for (let i = 0; i < targetCount; i += 1) {
+    output.push(combined[i % combined.length]);
+  }
+  return output;
+}
+
+export async function fetchThreeVideoKeyframesParallel(params: {
+  basePrompt: string;
+  scenePrompts: [string, string, string];
+  aspectRatio: AspectRatio;
+  style: StylePresetId;
+  videoType?: VideoContentTypeId;
+  highRes?: boolean;
+  onStatus?: (msg: string) => void;
+}): Promise<[FastKeyframeResult, FastKeyframeResult, FastKeyframeResult]> {
+  const frames = await fetchMultiSceneKeyframesParallel({
+    basePrompt: params.basePrompt,
+    scenePrompts: params.scenePrompts,
+    aspectRatio: params.aspectRatio,
+    style: params.style,
+    videoType: params.videoType,
+    highRes: params.highRes,
+    onStatus: params.onStatus,
+  });
+  return [frames[0], frames[1], frames[2]];
 }
 
 export async function fetchFastVideoKeyframesParallel(params: {

@@ -134,16 +134,19 @@ function getTargetVideoDimensions(
   quality: VideoQuality
 ): { width: number; height: number } {
   if (aspectRatio === '9:16') {
-    return quality === '1080p' || quality === '4k'
+    if (quality === '4k') return { width: 2160, height: 3840 };
+    return quality === '1080p'
       ? { width: 1080, height: 1920 }
       : { width: 720, height: 1280 };
   }
   if (aspectRatio === '1:1') {
-    return quality === '1080p' || quality === '4k'
+    if (quality === '4k') return { width: 2160, height: 2160 };
+    return quality === '1080p'
       ? { width: 1080, height: 1080 }
       : { width: 720, height: 720 };
   }
-  return quality === '1080p' || quality === '4k'
+  if (quality === '4k') return { width: 3840, height: 2160 };
+  return quality === '1080p'
     ? { width: 1920, height: 1080 }
     : { width: 1280, height: 720 };
 }
@@ -452,12 +455,13 @@ export async function generateLifetimeFreeImage(params: {
   aspectRatio: AspectRatio;
   style: StylePresetId;
   seed?: number;
+  highRes?: boolean;
   offlineProceduralOnly?: boolean;
   onStatus?: (msg: string) => void;
 }): Promise<LifetimeImageResult> {
-  const { prompt, aspectRatio, style, offlineProceduralOnly, onStatus } = params;
+  const { prompt, aspectRatio, style, highRes = false, offlineProceduralOnly, onStatus } = params;
   const seed = params.seed ?? Math.floor(100000 + Math.random() * 8999999);
-  const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio);
+  const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio, highRes);
   const styleSuffix = STYLE_PROMPT_SUFFIX[style] ?? '';
   const cleanPrompt = sanitizeSafePrompt(styleSuffix ? `${prompt}, ${styleSuffix}` : prompt);
   const encodedPrompt = encodeURIComponent(cleanPrompt);
@@ -854,59 +858,91 @@ export async function renderLifetimeFreeVideo(params: {
   } = params;
 
   const { width, height } = getTargetVideoDimensions(aspectRatio, quality);
-  const totalSeconds = duration === '5s' ? 5 : 15;
-  const sceneCount = duration === '5s' ? 2 : 3;
+  const isExtendedPro = duration === '10m';
+  const totalSeconds = isExtendedPro ? 22 : 5;
+  const sceneCount = isExtendedPro ? 6 : 2;
+  const highRes = quality === '4k' || isExtendedPro;
   const cleanupUrls: string[] = [];
 
   const sceneVariants =
-    sceneCount === 2
-      ? [`Wide establishing view, ${prompt}`, `Dynamic cinematic angle, ${prompt}`]
-      : [
-          `Wide establishing view, ${prompt}`,
-          `Dynamic motion perspective, ${prompt}`,
-          `Dramatic golden rim finale, ${prompt}`,
-        ];
+    sceneCount >= 6
+      ? [
+          `Scene 1 wide 4K establishing live-action shot, real human actors, natural skin texture, ${prompt}`,
+          `Scene 2 medium tracking live-action shot, natural expressive faces and fluid movement, ${prompt}`,
+          `Scene 3 close-up 85mm cinema portrait, realistic eyes and hair details, ${prompt}`,
+          `Scene 4 over-the-shoulder dialogue reaction shot, live-action depth of field, ${prompt}`,
+          `Scene 5 dynamic low-angle Steadicam action progression, photorealistic motion, ${prompt}`,
+          `Scene 6 golden-hour cinematic finale shot, crisp natural film grading, ${prompt}`,
+        ]
+      : [`Wide establishing view, ${prompt}`, `Dynamic cinematic angle, ${prompt}`];
 
   const keyframes: HTMLImageElement[] = [];
   let usedKeylessAiFrames = false;
 
-  onProgress(10, 'Preparing 100% Free Client-Side Video & Motion Studio...');
+  onProgress(
+    12,
+    isExtendedPro
+      ? 'Preparing 6 connected 4K live-action scenes & synchronized voiceover in parallel...'
+      : 'Preparing Client-Side Video & Audio Engine in parallel...'
+  );
 
-  if (keyframeSource === 'ai-pollinations') {
-    onProgress(18, 'Fetching keyless Pollinations AI keyframes (zero API keys)...');
-    const baseSeed = Math.floor(100000 + Math.random() * 8999999);
-    const settled = await Promise.allSettled(
-      sceneVariants.map((scenePrompt, idx) =>
-        generateLifetimeFreeImage({
-          prompt: scenePrompt,
-          aspectRatio,
-          style,
-          seed: baseSeed + idx * 173,
-          offlineProceduralOnly: false,
-        })
-      )
-    );
+  // Start soundtrack + TTS generation in parallel with keyframe fetching for maximum speed
+  const soundtrackPromise = generateUnifiedVideoSoundtrack({
+    prompt,
+    voiceoverScript,
+    durationSeconds: totalSeconds,
+    voiceLanguageId: voiceLanguageId || voiceLanguageCode,
+    voiceLanguageCode,
+    voiceoverEnabled,
+    backgroundMusicFile,
+    style,
+    geminiKey,
+    groqKey,
+    openRouterKey,
+  }).catch(() => null);
 
-    for (const res of settled) {
-      if (res.status === 'fulfilled') {
-        cleanupUrls.push(res.value.objectUrl);
-        keyframes.push(res.value.img);
-        if (!res.value.providerLabel.includes('Offline')) {
-          usedKeylessAiFrames = true;
+  const keyframePromise = (async () => {
+    if (keyframeSource === 'ai-pollinations') {
+      onProgress(
+        18,
+        `Fetching ${sceneCount} keyless AI keyframes${highRes ? ' (4K-ready)' : ''} in parallel...`
+      );
+      const baseSeed = Math.floor(100000 + Math.random() * 8999999);
+      const settled = await Promise.allSettled(
+        sceneVariants.map((scenePrompt, idx) =>
+          generateLifetimeFreeImage({
+            prompt: scenePrompt,
+            aspectRatio,
+            style,
+            seed: baseSeed + idx * 173,
+            highRes,
+            offlineProceduralOnly: false,
+          })
+        )
+      );
+
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          cleanupUrls.push(res.value.objectUrl);
+          keyframes.push(res.value.img);
+          if (!res.value.providerLabel.includes('Offline')) {
+            usedKeylessAiFrames = true;
+          }
         }
       }
     }
-  }
 
-  // Ensure full scene count even if offline or some frames were skipped
-  while (keyframes.length < sceneCount) {
-    const idx = keyframes.length;
-    onProgress(28, 'Synthesizing offline procedural cinema backdrop...');
-    const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio);
-    const proc = await createProceduralCinemaKeyframe(prompt, style, fetchWidth, fetchHeight, idx);
-    cleanupUrls.push(proc.objectUrl);
-    keyframes.push(proc.img);
-  }
+    while (keyframes.length < sceneCount) {
+      const idx = keyframes.length;
+      onProgress(28, 'Synthesizing offline procedural cinema backdrop...');
+      const { fetchWidth, fetchHeight } = getWaterfallDimensions(aspectRatio, highRes);
+      const proc = await createProceduralCinemaKeyframe(prompt, style, fetchWidth, fetchHeight, idx);
+      cleanupUrls.push(proc.objectUrl);
+      keyframes.push(proc.img);
+    }
+  })();
+
+  const [soundtrackResult] = await Promise.all([soundtrackPromise, keyframePromise]);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -937,30 +973,17 @@ export async function renderLifetimeFreeVideo(params: {
   let hasSpokenTrack = false;
   let narrationText = prompt.trim();
 
-  try {
-    const soundtrack = await generateUnifiedVideoSoundtrack({
-      prompt,
-      voiceoverScript,
-      durationSeconds: totalSeconds,
-      voiceLanguageId: voiceLanguageId || voiceLanguageCode,
-      voiceLanguageCode,
-      voiceoverEnabled,
-      backgroundMusicFile,
-      style,
-      geminiKey,
-      groqKey,
-      openRouterKey,
-    });
-    soundtrackWavBlob = soundtrack.wavBlob;
-    hasSpokenTrack = soundtrack.hasSpeechTrack;
-    narrationText = soundtrack.narrationText;
+  if (soundtrackResult) {
+    soundtrackWavBlob = soundtrackResult.wavBlob;
+    hasSpokenTrack = soundtrackResult.hasSpeechTrack;
+    narrationText = soundtrackResult.narrationText;
 
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctxInstance = new AudioCtx();
     try {
-      const decoded = await ctxInstance.decodeAudioData(await soundtrack.wavBlob.arrayBuffer());
+      const decoded = await ctxInstance.decodeAudioData(await soundtrackResult.wavBlob.arrayBuffer());
       const dest = ctxInstance.createMediaStreamDestination();
       const gain = ctxInstance.createGain();
       gain.gain.value = synthTrack ? 0.72 : 0.92;
@@ -976,14 +999,12 @@ export async function renderLifetimeFreeVideo(params: {
     } catch {
       ctxInstance.close().catch(() => {});
     }
-  } catch {
-    // Keep synth track if TTS unavailable
   }
 
   const finalStream = new MediaStream(combinedTracks);
   const hasAudio = combinedTracks.some((t) => t.kind === 'audio');
   const mimeType = chooseBestVideoMimeType(hasAudio);
-  const bitrate = quality === '1080p' || quality === '4k' ? 5_800_000 : 3_200_000;
+  const bitrate = quality === '4k' ? 14_000_000 : quality === '1080p' ? 5_800_000 : 3_200_000;
 
   let recorder: MediaRecorder;
   try {

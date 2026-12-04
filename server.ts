@@ -42,6 +42,7 @@ import {
   consumeGenerationQuota,
   createAdminVoucher,
   expireClientSubscriptionOnServer,
+  extractTokenFromHeaders,
   getAdminEngineKeys,
   getLatestPaymentForClient,
   getOrEvaluateClientSubscription,
@@ -408,7 +409,8 @@ async function enhancePromptWithOpenRouter(params: {
     apiKey: params.openRouterKey,
     models: [
       'meta-llama/llama-3.3-70b-instruct:free',
-      'google/gemini-2.0-flash-exp:free',
+      'qwen/qwen-2.5-72b-instruct:free',
+      'mistralai/mistral-7b-instruct:free',
     ],
     systemPrompt: params.systemPrompt,
     userPrompt: params.userPrompt,
@@ -652,11 +654,30 @@ async function startServer() {
         ? grantAdminVipForDevice(clientId, deviceFingerprint)
         : undefined;
     const adminToken = issueAdminSessionToken();
+    const isHttpsReq =
+      req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      isProduction;
+    const cookieFlags = isHttpsReq
+      ? 'Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=2592000'
+      : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
+    res.setHeader(
+      'Set-Cookie',
+      `jatt_admin_session=${encodeURIComponent(adminToken)}; ${cookieFlags}`
+    );
     res.json({ unlocked: true, adminToken, subscription });
   });
 
   app.post('/api/admin/logout', (req, res) => {
-    revokeAdminSessionToken(req.headers.authorization);
+    revokeAdminSessionToken(req.headers.authorization, req.headers.cookie);
+    const isHttpsReq =
+      req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      isProduction;
+    const clearFlags = isHttpsReq
+      ? 'Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=0'
+      : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+    res.setHeader('Set-Cookie', `jatt_admin_session=; ${clearFlags}`);
     const body = (req.body || {}) as {
       clientId?: unknown;
       deviceFingerprint?: unknown;
@@ -680,7 +701,17 @@ async function startServer() {
     const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : '';
     const deviceFingerprint =
       typeof req.query.deviceFingerprint === 'string' ? req.query.deviceFingerprint : '';
-    const subscription = getOrEvaluateClientSubscription(clientId, deviceFingerprint);
+    const proToken =
+      typeof req.headers['x-pro-token'] === 'string'
+        ? req.headers['x-pro-token']
+        : typeof req.query.proToken === 'string'
+        ? req.query.proToken
+        : undefined;
+    const subscription = getOrEvaluateClientSubscription(
+      clientId,
+      deviceFingerprint,
+      proToken
+    );
     const latestPayment = getLatestPaymentForClient(clientId, deviceFingerprint);
     res.json({
       subscription,
@@ -705,7 +736,11 @@ async function startServer() {
       deviceFingerprint?: string;
       duration?: '5s' | '10m' | '10s' | '15s';
       kind?: 'video' | 'image';
+      proToken?: string;
     };
+    const proToken =
+      (typeof req.headers['x-pro-token'] === 'string' && req.headers['x-pro-token']) ||
+      (typeof body.proToken === 'string' ? body.proToken : undefined);
     const normalizedDuration =
       body.duration === '10m' || body.duration === '10s' || body.duration === '15s'
         ? '10m'
@@ -716,6 +751,7 @@ async function startServer() {
         typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint : '',
       duration: normalizedDuration,
       kind: body.kind === 'image' ? 'image' : 'video',
+      proToken,
     });
 
     if (!result.allowed) {
@@ -801,8 +837,14 @@ async function startServer() {
       body.boundDeviceId || ''
     );
     if (!result.ok || !result.subscription) {
-      res.status(result.lockedToOtherDevice ? 403 : 400).json({
-        error: result.error || 'Invalid voucher code.',
+      const status = result.lockedToOtherDevice
+        ? 403
+        : result.alreadyUsed
+        ? 409
+        : 400;
+      res.status(status).json({
+        error: result.error || 'Invalid or already used voucher code.',
+        alreadyUsed: Boolean(result.alreadyUsed),
         lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
       });
       return;
@@ -810,6 +852,7 @@ async function startServer() {
     res.json({
       ok: true,
       alreadyLockedSameDevice: Boolean(result.alreadyLockedSameDevice),
+      proActivationToken: result.proActivationToken || result.subscription.proActivationToken || null,
       subscription: result.subscription,
     });
   });
@@ -819,9 +862,31 @@ async function startServer() {
     res: express.Response,
     next: express.NextFunction
   ) => {
-    if (!verifyAdminSessionToken(req.headers.authorization)) {
+    const { token, viaCookie } = extractTokenFromHeaders(
+      req.headers.authorization,
+      req.headers.cookie
+    );
+    if (!token || !verifyAdminSessionToken(token)) {
       res.status(401).json({ error: 'Access Denied: Admin authentication required.' });
       return;
+    }
+    if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD') {
+      const host = (req.headers.host || '').split(':')[0].toLowerCase();
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+      const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer : '';
+      const sourceUrl = originHeader || refererHeader;
+      if (sourceUrl && host) {
+        try {
+          const parsedOriginHost = new URL(sourceUrl).hostname.toLowerCase();
+          if (parsedOriginHost !== host) {
+            res.status(403).json({ error: 'Cross-origin cookie mutation blocked.' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ error: 'Invalid request origin.' });
+          return;
+        }
+      }
     }
     next();
   };
@@ -1556,17 +1621,31 @@ async function startServer() {
     }
   });
 
-  // 1c. Expand a single prompt into 3 sequential scenes for 15s multi-scene video
+  // 1c. Expand a single prompt into 3 or 6 connected sequential scenes (supports 10m Pro 4K multi-scene)
   app.post('/api/expand-scenes', async (req, res) => {
     try {
-      const { prompt, style, cameraMotion, geminiKey, groqKey, openRouterKey } = req.body as {
+      const {
+        prompt,
+        style,
+        videoType,
+        sceneCount: requestedSceneCount,
+        cameraMotion,
+        geminiKey,
+        groqKey,
+        openRouterKey,
+      } = req.body as {
         prompt?: string;
         style?: StylePreset;
+        videoType?: VideoContentTypeId;
+        sceneCount?: number;
         cameraMotion?: string;
         geminiKey?: string;
         groqKey?: string;
         openRouterKey?: string;
       };
+
+      const targetCount = requestedSceneCount === 6 ? 6 : 3;
+      const safeVideoType = normalizeVideoContentType(videoType);
 
       const promptCheck = validateSafePromptAndScript(prompt || '', 'Prompt');
       if (!promptCheck.safe) {
@@ -1579,18 +1658,26 @@ async function startServer() {
         return;
       }
 
-      const styleHint = style && style !== 'none' ? `Visual style: ${style}.` : '';
+      const styleHint =
+        safeVideoType === 'realistic-asli'
+          ? 'Visual style: ultra-realistic 4K live-action real-life DSLR cinema with lifelike human skin texture, expressive eyes, and natural organic movement (strictly NOT cartoon or anime).'
+          : style && style !== 'none'
+          ? `Visual style: ${style}.`
+          : '';
       const cameraHint = cameraMotion ? `Camera feel: ${cameraMotion}.` : '';
 
       const needsFullBody =
         detectPersonOrCharacter(cleanPrompt) && !isCloseUpRequested(cleanPrompt);
       const framingNote = needsFullBody
-        ? ' Keep every scene framed as a wide-angle full body shot from head to toe facing forward with clear detailed face and both arms and hands clearly visible.'
+        ? ' Keep every scene framed clearly with full realistic human anatomy, natural lifelike facial features, and both arms/hands visible.'
         : '';
 
       const systemInstr =
-        'You are a film director creating a 3-shot 15-second storyboard. Always output the 3 scene prompts in vivid descriptive English (translate if the input prompt is in another language) representing Beginning, Middle Action, and Ending payoff.';
-      const userInstr = `Break this single video idea into 3 connected sequential 5-second film scenes in clear descriptive English (Scene 1: Beginning, Scene 2: Action/Middle, Scene 3: Ending). Keep characters, setting, and lighting visually consistent across all 3 scenes.${framingNote} Prompt: "${cleanPrompt}". ${styleHint} ${cameraHint}`;
+        targetCount === 6
+          ? 'You are a live-action 4K film director creating a 6-shot connected cinema sequence. Output exactly 6 vivid scene prompts in descriptive English (translate if input is non-English) covering: (1) Wide establishing shot, (2) Character medium shot with realistic face & emotion, (3) Natural motion action beat, (4) Environmental/atmospheric reaction shot, (5) Dramatic climax beat, (6) Golden-hour cinema finale.'
+          : 'You are a film director creating a 3-shot storyboard. Always output the 3 scene prompts in vivid descriptive English (translate if the input prompt is in another language) representing Beginning, Middle Action, and Ending payoff.';
+
+      const userInstr = `Break this single video idea into ${targetCount} connected sequential film scenes in clear descriptive English. Maintain identical clothing, face, lighting, and location continuity across all ${targetCount} scenes.${framingNote} Prompt: "${cleanPrompt}". ${styleHint} ${cameraHint}`;
 
       let scenes: string[] | null = null;
       let lastError: unknown = null;
@@ -1609,7 +1696,7 @@ async function startServer() {
                 scenes: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: 'Exactly 3 sequential visual scene prompts in English under 45 words each.',
+                  description: `Exactly ${targetCount} sequential visual scene prompts in English under 45 words each.`,
                 },
               },
               required: ['scenes'],
@@ -1618,7 +1705,7 @@ async function startServer() {
           },
         });
         const parsed = JSON.parse((response.text ?? '{}').trim()) as { scenes?: string[] };
-        if (Array.isArray(parsed.scenes) && parsed.scenes.length >= 3) {
+        if (Array.isArray(parsed.scenes) && parsed.scenes.length >= targetCount) {
           scenes = parsed.scenes;
         }
       } catch (err) {
@@ -1639,25 +1726,26 @@ async function startServer() {
       );
 
       if (!scenes && (resolvedGroqKey || resolvedOpenRouterKey)) {
-        const jsonPrompt = `${userInstr}\n\nRespond strictly with JSON object: {"scenes":["scene 1","scene 2","scene 3"]}`;
+        const placeholderList = Array.from({ length: targetCount }, (_, idx) => `"scene ${idx + 1}"`).join(',');
+        const jsonPrompt = `${userInstr}\n\nRespond strictly with JSON object: {"scenes":[${placeholderList}]}`;
         try {
           const rawJson = resolvedGroqKey
             ? await enhancePromptWithGroq({
                 groqKey: resolvedGroqKey,
                 systemPrompt: systemInstr,
                 userPrompt: jsonPrompt,
-                maxTokens: 320,
+                maxTokens: targetCount === 6 ? 560 : 320,
               })
             : await enhancePromptWithOpenRouter({
                 openRouterKey: resolvedOpenRouterKey,
                 systemPrompt: systemInstr,
                 userPrompt: jsonPrompt,
-                maxTokens: 320,
+                maxTokens: targetCount === 6 ? 560 : 320,
               });
           const match = rawJson.match(/\{[\s\S]*\}/);
           if (match) {
             const parsed = JSON.parse(match[0]) as { scenes?: string[] };
-            if (Array.isArray(parsed.scenes) && parsed.scenes.length >= 3) {
+            if (Array.isArray(parsed.scenes) && parsed.scenes.length >= targetCount) {
               scenes = parsed.scenes;
             }
           }
@@ -1666,14 +1754,17 @@ async function startServer() {
         }
       }
 
-      if (!scenes || scenes.length < 3) {
+      if (!scenes || scenes.length < targetCount) {
         if (lastError) throw lastError;
-        throw new Error('Could not generate 3 sequential scenes.');
+        throw new Error(`Could not generate ${targetCount} sequential scenes.`);
       }
 
       const framedScenes = scenes
-        .slice(0, 3)
-        .map((scene) => (needsFullBody ? enhanceTextToVideoPromptFraming(scene) : scene));
+        .slice(0, targetCount)
+        .map((scene) => {
+          const framed = needsFullBody ? enhanceTextToVideoPromptFraming(scene) : scene;
+          return injectVideoContentTypePrompt(framed, safeVideoType);
+        });
 
       res.json({ scenes: framedScenes });
     } catch (error) {
@@ -1833,6 +1924,7 @@ async function startServer() {
       digenKey,
       clientId,
       deviceFingerprint,
+      proToken,
     } = req.body as {
       prompt?: string;
       mode?: HfVideoMode;
@@ -1852,6 +1944,7 @@ async function startServer() {
       digenKey?: string;
       clientId?: string;
       deviceFingerprint?: string;
+      proToken?: string;
     };
 
     const promptCheck = validateSafePromptAndScript(prompt || '', 'Prompt');
@@ -1875,9 +1968,12 @@ async function startServer() {
     const safeVideoType: VideoContentTypeId = normalizeVideoContentType(videoType);
     const safeDuration: '5s' | '10m' =
       duration === '10m' || duration === '10s' || duration === '15s' ? '10m' : '5s';
+    const resolvedProToken =
+      (typeof req.headers['x-pro-token'] === 'string' && req.headers['x-pro-token']) ||
+      proToken;
     if (
       safeDuration === '10m' &&
-      !isDeviceOrClientProActive(clientId, deviceFingerprint)
+      !isDeviceOrClientProActive(clientId, deviceFingerprint, resolvedProToken)
     ) {
       res.status(403).json({ error: PRO_DURATION_LOCKED_MESSAGE });
       return;
@@ -2187,6 +2283,10 @@ async function startServer() {
         new Set(
           profile.id === 'en'
             ? ['en']
+            : profile.id === 'ps'
+            ? ['ps', 'fa', 'ur']
+            : profile.id === 'bal'
+            ? ['ur', 'fa', 'hi']
             : hasShahmukhiScript || profile.id === 'pa-PK' || profile.id === 'pa-FSD' || profile.id === 'skr' || profile.id === 'ur'
             ? ['ur', 'pa', 'hi']
             : hasGurmukhiScript || profile.id === 'pa-IN'
@@ -2382,6 +2482,7 @@ async function startServer() {
         imageDataUrl,
         clientId,
         deviceFingerprint,
+        proToken,
       } = req.body as {
         backendUrl?: string;
         mode?: StudioMode;
@@ -2395,6 +2496,7 @@ async function startServer() {
         imageDataUrl?: string;
         clientId?: string;
         deviceFingerprint?: string;
+        proToken?: string;
       };
 
       if (!backendUrl?.trim()) {
@@ -2402,9 +2504,12 @@ async function startServer() {
         return;
       }
 
+      const resolvedProToken =
+        (typeof req.headers['x-pro-token'] === 'string' && req.headers['x-pro-token']) ||
+        proToken;
       if (
         (duration === '10m' || duration === '10s' || duration === '15s') &&
-        !isDeviceOrClientProActive(clientId, deviceFingerprint)
+        !isDeviceOrClientProActive(clientId, deviceFingerprint, resolvedProToken)
       ) {
         res.status(403).json({ error: PRO_DURATION_LOCKED_MESSAGE });
         return;

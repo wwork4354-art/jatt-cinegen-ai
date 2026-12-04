@@ -482,11 +482,16 @@ export function AdminPaymentApprovalModal({
               )}
             </div>
             <div>
-              <h2 className="font-display text-lg font-bold text-white">
-                Secret Admin Control Panel
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-bold text-white">
+                  Admin Control Panel
+                </h2>
+                <span className="rounded-md border border-amber-400/50 bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                  👑 Admin Unlimited Lifetime Free Active
+                </span>
+              </div>
               <p className="text-xs text-slate-400">
-                Owner-only workspace for Rs. 300 Payment Approvals &amp; Global 11 AI Video API Keys
+                Single-Use 30-Day Pro Code Generator, Rs. 300 Payment Approvals &amp; Global 11 API Keys
               </p>
             </div>
           </div>
@@ -532,7 +537,7 @@ export function AdminPaymentApprovalModal({
             }`}
           >
             <Crown className="h-3.5 w-3.5" />
-            <span>Rs. 300 Payment Approvals ({pendingCount})</span>
+            <span>Code Generator &amp; Approvals ({pendingCount})</span>
           </button>
         </div>
 
@@ -643,14 +648,14 @@ export function AdminPaymentApprovalModal({
                           </span>
                           <span
                             className={`text-[11px] font-semibold ${
-                              v.status === 'active' ? 'text-emerald-300' : 'text-amber-300/90'
+                              v.status === 'active' ? 'text-emerald-300' : 'text-rose-300'
                             }`}
                           >
                             {v.status === 'active'
-                              ? 'Ready (1 Device)'
+                              ? 'UNUSED · 1-Time Use'
                               : v.lockedDeviceId || v.redeemedByDeviceFingerprint
-                              ? `Locked to Device (${(v.lockedDeviceId || v.redeemedByDeviceFingerprint || '').slice(0, 12)}…)`
-                              : 'Redeemed'}
+                              ? `USED · Locked (${(v.lockedDeviceId || v.redeemedByDeviceFingerprint || '').slice(0, 12)}…)`
+                              : 'USED · Redeemed'}
                           </span>
                         </div>
                         {v.note && (

@@ -398,21 +398,34 @@ export function JattLifetimeStudio({
                   <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
                   Resolution
                 </span>
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#07090E] p-1">
-                  {(['720p', '1080p'] as VideoQuality[]).map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => onQualityChange(q)}
-                      className={`min-h-[34px] rounded-lg text-xs font-mono font-semibold tabular-nums transition-colors ${
-                        quality === q || (q === '1080p' && quality === '4k')
-                          ? 'bg-cyan-400/20 text-cyan-200'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {q}
-                    </button>
-                  ))}
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#07090E] p-1">
+                  {(['720p', '1080p', '4k'] as VideoQuality[]).map((q) => {
+                    const isLocked4k = !isProActive && q === '4k';
+                    const isSelected = quality === q;
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => {
+                          if (isLocked4k) {
+                            onProDurationBlocked?.();
+                            return;
+                          }
+                          onQualityChange(q);
+                        }}
+                        className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg text-[11px] font-mono font-semibold tabular-nums transition-colors ${
+                          isSelected
+                            ? 'bg-cyan-400/20 text-cyan-200'
+                            : isLocked4k
+                            ? 'text-amber-300/90 hover:bg-amber-400/10'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {isLocked4k && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
+                        <span>{q.toUpperCase()}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

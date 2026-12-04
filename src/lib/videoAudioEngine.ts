@@ -263,7 +263,7 @@ async function fetchTtsVoiceBuffer(params: {
   // 2. Primary backend /api/tts-audio synthesis (using already-adapted native script when available)
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 14000);
+    const timer = window.setTimeout(() => controller.abort(), 7500);
     const res = await fetch('/api/tts-audio', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -274,7 +274,7 @@ async function fetchTtsVoiceBuffer(params: {
         explicitDialogue: (isNonEnglish ? bestAdaptedText : explicitDialogue)?.slice(0, 600) || undefined,
         voiceLanguageId: profile.id,
         languageCode: profile.gtxTranslateCode,
-        adaptToLanguage: true,
+        adaptToLanguage: !isNonEnglish || needsDialectScriptAdaptation(bestAdaptedText, profile),
         geminiKey: resolvedKeys.geminiKey || undefined,
         groqKey: resolvedKeys.groqKey || undefined,
         openRouterKey: resolvedKeys.openRouterKey || undefined,
@@ -456,7 +456,7 @@ export async function generateUnifiedVideoSoundtrack(params: {
 
   const finalDuration = Math.max(
     5,
-    Math.min(24, durationSeconds, voiceBuffer ? Math.max(durationSeconds, Math.ceil(voiceBuffer.duration) + 1) : durationSeconds)
+    Math.min(26, durationSeconds, voiceBuffer ? Math.max(durationSeconds, Math.ceil(voiceBuffer.duration) + 1) : durationSeconds)
   );
   const frameCount = Math.max(TARGET_SAMPLE_RATE * 2, Math.floor(TARGET_SAMPLE_RATE * finalDuration));
   const offline = new OfflineAudioContext(1, frameCount, TARGET_SAMPLE_RATE);

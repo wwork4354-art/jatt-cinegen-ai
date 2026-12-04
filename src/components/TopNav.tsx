@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Crown } from 'lucide-react';
+import { Crown, KeyRound } from 'lucide-react';
 import type { UIStrings } from '../lib/i18n';
 import {
   getProRemainingStats,
@@ -120,48 +120,53 @@ export function TopNav({
           })}
         </nav>
 
-        {/* Zone 3: Persistent Admin Panel CTA (visible ONLY when Admin unlocked) / Pro CTA + New Canvas */}
+        {/* Zone 3: Admin & Redeem Code / Persistent Admin Panel + Pro Status + Quota */}
         <div className="flex items-center gap-2 shrink-0">
-          {isAdminUnlocked ? (
+          {isAdminUnlocked || isAdminVip ? (
             <button
               type="button"
               onClick={onOpenAdminApprovals}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.35)] hover:brightness-105 transition-all"
-              title="Admin Unlimited VIP Active — Click to open Admin Panel (11 API Keys, 30-Day Codes & TID Approvals)"
+              title="Admin Unlimited Lifetime Free VIP — Click to open Code Generator & 11 API Keys Panel"
             >
               <span>👑 Admin Panel</span>
-            </button>
-          ) : isAdminVip ? (
-            <button
-              type="button"
-              onClick={onOpenAdminApprovals}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300/70 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(251,191,36,0.35)] hover:brightness-105 transition-all"
-              title="Permanent Admin VIP — Click to open Admin Panel"
-            >
-              <span>👑 Admin Panel</span>
-            </button>
-          ) : isProActive ? (
-            <button
-              type="button"
-              onClick={onOpenProModal}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-200 whitespace-nowrap shrink-0 tabular-nums hover:bg-emerald-500/25 transition-colors"
-            >
-              <Crown className="h-3.5 w-3.5 text-emerald-300" />
-              <span>{proStats.label}</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={onOpenProModal}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 whitespace-nowrap shrink-0 hover:bg-amber-300 transition-colors"
-            >
-              <Crown className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {subscription.planStatus === 'expired'
-                  ? 'Renew Pro (Rs. 300/mo)'
-                  : 'Upgrade to Pro (Rs. 300/mo)'}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onOpenProModal}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-400/10 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-cyan-200 whitespace-nowrap shrink-0 hover:bg-cyan-400/20 hover:border-cyan-400/70 transition-colors"
+                title="Redeem 1-Time Pro Code or Unlock Admin Master Access"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                <span>Admin &amp; Redeem Code</span>
+              </button>
+
+              {isProActive ? (
+                <button
+                  type="button"
+                  onClick={onOpenProModal}
+                  className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-200 whitespace-nowrap shrink-0 tabular-nums hover:bg-emerald-500/25 transition-colors"
+                >
+                  <Crown className="h-3.5 w-3.5 text-emerald-300" />
+                  <span>{proStats.label}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenProModal}
+                  className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 whitespace-nowrap shrink-0 hover:bg-amber-300 transition-colors"
+                >
+                  <Crown className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {subscription.planStatus === 'expired'
+                      ? 'Renew Pro (Rs. 300/mo)'
+                      : 'Upgrade Pro (Rs. 300)'}
+                  </span>
+                </button>
+              )}
+            </>
           )}
 
           {!isAdminVip && !isProActive && (

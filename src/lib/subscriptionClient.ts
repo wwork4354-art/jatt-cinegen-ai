@@ -79,6 +79,7 @@ export interface ServerSubscriptionPayload {
   subscriptionStartDate: number | null;
   subscriptionExpiryDate: number | null;
   isAdminVip?: boolean;
+  proActivationToken?: string | null;
 }
 
 export function getOrCreateClientId(): string {
@@ -281,6 +282,8 @@ export function loadLocalSubscription(): UserSubscriptionState {
           ? parsed.lastExpiredPopupShownForExpiry
           : null,
       isAdminVip: Boolean(parsed.isAdminVip) || readAdminUnlockedFlag(),
+      proActivationToken:
+        typeof parsed.proActivationToken === 'string' ? parsed.proActivationToken : null,
     };
 
     const { nextState } = evaluateExpiryOnState(hydrated, now);
@@ -345,7 +348,8 @@ export function getProRemainingStats(
 export function buildActivatedProState(
   current: UserSubscriptionState,
   startTimestamp = Date.now(),
-  expiryTimestamp = startTimestamp + THIRTY_DAYS_MS
+  expiryTimestamp = startTimestamp + THIRTY_DAYS_MS,
+  proActivationToken?: string | null
 ): UserSubscriptionState {
   return {
     ...current,
@@ -354,6 +358,8 @@ export function buildActivatedProState(
     subscriptionStartDate: startTimestamp,
     subscriptionExpiryDate: expiryTimestamp,
     pendingRequestId: null,
+    proActivationToken:
+      proActivationToken !== undefined ? proActivationToken : current.proActivationToken ?? null,
   };
 }
 
@@ -383,20 +389,42 @@ export function mergeServerSubscriptionState(
     subscriptionStartDate: rs.subscriptionStartDate,
     subscriptionExpiryDate: rs.subscriptionExpiryDate,
     isAdminVip: resolvedAdminVip,
+    proActivationToken:
+      rs.proActivationToken ?? current.proActivationToken ?? null,
   };
+}
+
+export function readStoredProToken(): string | null {
+  try {
+    const raw = localStorage.getItem(SUBSCRIPTION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserSubscriptionState>;
+    return typeof parsed.proActivationToken === 'string' && parsed.proActivationToken.length > 20
+      ? parsed.proActivationToken
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchServerSubscriptionStatus(
   clientId: string,
-  deviceFingerprint: string
+  deviceFingerprint: string,
+  proToken?: string | null
 ): Promise<{
   subscription: ServerSubscriptionPayload | null;
   latestPayment: LatestPaymentSummary | null;
 }> {
+  const resolvedTok = proToken ?? readStoredProToken();
+  const headers: Record<string, string> = {};
+  if (resolvedTok) {
+    headers['x-pro-token'] = resolvedTok;
+  }
   const res = await fetch(
     `/api/subscription/status?clientId=${encodeURIComponent(
       clientId
-    )}&deviceFingerprint=${encodeURIComponent(deviceFingerprint)}`
+    )}&deviceFingerprint=${encodeURIComponent(deviceFingerprint)}`,
+    { headers }
   );
   if (!res.ok) {
     throw new Error('Could not check subscription status.');
@@ -412,16 +440,24 @@ export async function consumeServerGenerationQuota(input: {
   deviceFingerprint: string;
   duration: '5s' | '10m';
   kind: 'video' | 'image';
+  proToken?: string | null;
 }): Promise<{
   allowed: boolean;
   reason?: 'pro-duration' | 'daily-limit-reached';
   error?: string;
   subscription?: ServerSubscriptionPayload;
 }> {
+  const resolvedTok = input.proToken ?? readStoredProToken();
   const res = await fetch('/api/subscription/consume', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
+    headers: {
+      'Content-Type': 'application/json',
+      ...(resolvedTok ? { 'x-pro-token': resolvedTok } : {}),
+    },
+    body: JSON.stringify({
+      ...input,
+      ...(resolvedTok ? { proToken: resolvedTok } : {}),
+    }),
   });
   const data = (await res.json()) as {
     allowed?: boolean;

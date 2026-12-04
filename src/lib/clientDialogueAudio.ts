@@ -117,7 +117,7 @@ export async function adaptDialogueClientSide(params: {
   if (keys.geminiKey) {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 9000);
+      const timer = window.setTimeout(() => controller.abort(), 5500);
       const res = await fetch(
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
         {
@@ -158,12 +158,12 @@ export async function adaptDialogueClientSide(params: {
     const models = [
       'meta-llama/llama-3.3-70b-instruct:free',
       'qwen/qwen-2.5-72b-instruct:free',
-      'openrouter/free',
+      'mistralai/mistral-7b-instruct:free',
     ];
     for (const model of models) {
       try {
         const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 9000);
+        const timer = window.setTimeout(() => controller.abort(), 5500);
         const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -204,7 +204,7 @@ export async function adaptDialogueClientSide(params: {
   if (keys.groqKey) {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 8000);
+      const timer = window.setTimeout(() => controller.abort(), 5500);
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -378,6 +378,12 @@ export function findStrictSouthAsianSpeechVoice(
     }
     if (profile.id === 'pa-IN' || hasGurmukhi) {
       return ['pa-in', 'pa', 'hi-in', 'hi', 'ur-pk', 'ur'];
+    }
+    if (profile.id === 'ps') {
+      return ['ps', 'ps-af', 'ps-pk', 'fa-ir', 'fa', 'ur-pk', 'ur'];
+    }
+    if (profile.id === 'bal') {
+      return ['ur-pk', 'ur', 'fa-ir', 'fa', 'hi-in'];
     }
     if (profile.id === 'hi') {
       return ['hi-in', 'hi', 'pa-in', 'ur-pk', 'ur'];

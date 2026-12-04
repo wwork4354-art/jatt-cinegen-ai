@@ -56,8 +56,13 @@ interface ProPaymentModalProps {
   latestPayment: LatestPaymentSummary | null;
   onClose: () => void;
   onPaymentSubmitted: (payment: LatestPaymentSummary) => void;
-  onProActivated: (startDate: number, expiryDate: number) => void;
+  onProActivated: (
+    startDate: number,
+    expiryDate: number,
+    proActivationToken?: string | null
+  ) => void;
   onRefreshStatus: () => Promise<void>;
+  onOpenAdminLogin?: () => void;
 }
 
 export function ProPaymentModal({
@@ -69,6 +74,7 @@ export function ProPaymentModal({
   onPaymentSubmitted,
   onProActivated,
   onRefreshStatus,
+  onOpenAdminLogin,
 }: ProPaymentModalProps) {
   const [copiedNumber, setCopiedNumber] = useState(false);
 
@@ -244,29 +250,33 @@ export function ProPaymentModal({
       });
       const data = (await res.json()) as {
         ok?: boolean;
+        alreadyUsed?: boolean;
         alreadyLockedSameDevice?: boolean;
         lockedToOtherDevice?: boolean;
+        proActivationToken?: string | null;
         error?: string;
         subscription?: {
           subscriptionStartDate: number;
           subscriptionExpiryDate: number;
+          proActivationToken?: string | null;
         };
       };
 
       if (!res.ok || !data.ok || !data.subscription) {
-        setErrorMsg(data.error || 'Invalid or already used 30-day activation code.');
+        setErrorMsg(data.error || 'Invalid or already USED activation code.');
         return;
       }
 
+      const issuedToken =
+        data.proActivationToken ?? data.subscription.proActivationToken ?? null;
       setVoucherCode('');
       setSuccessMsg(
-        data.alreadyLockedSameDevice
-          ? 'Your 30-day Pro plan is already locked and active on this device!'
-          : '1-Month Pro Access (30 Days) activated and bound exclusively to this device!'
+        '1-Month Pro Access (30 Days) activated! This single-use code is now permanently marked USED on your device.'
       );
       onProActivated(
         data.subscription.subscriptionStartDate,
-        data.subscription.subscriptionExpiryDate
+        data.subscription.subscriptionExpiryDate,
+        issuedToken
       );
     } catch {
       setErrorMsg('Network error verifying activation code. Please try again.');
@@ -467,18 +477,33 @@ export function ProPaymentModal({
           </div>
         </div>
 
-        {/* Section 2: Always-Visible 30-Day Activation Code Input Box */}
+        {/* Section 2: Always-Visible 30-Day Activation Code Input Box + Admin Master Access */}
         <form
           onSubmit={handleRedeemVoucher}
           className="rounded-xl border border-cyan-400/35 bg-cyan-500/[0.06] p-4 space-y-2.5"
         >
-          <label
-            htmlFor="voucher-code-input"
-            className="flex items-center gap-2 text-xs font-bold text-cyan-200"
-          >
-            <KeyRound className="h-4 w-4 text-cyan-400 shrink-0" />
-            <span>Already Paid? Enter 30-Day Activation Code</span>
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="voucher-code-input"
+              className="flex items-center gap-2 text-xs font-bold text-cyan-200"
+            >
+              <KeyRound className="h-4 w-4 text-cyan-400 shrink-0" />
+              <span>Admin &amp; Redeem Code · Already Paid? Enter 1-Time Code</span>
+            </label>
+            {onOpenAdminLogin && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAdminLogin();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-400/25 transition-colors"
+              >
+                <Crown className="h-3 w-3 text-amber-300" />
+                <span>Admin Master Access</span>
+              </button>
+            )}
+          </div>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               id="voucher-code-input"
@@ -498,7 +523,7 @@ export function ProPaymentModal({
             </button>
           </div>
           <p className="text-[11px] text-slate-400">
-            One-time activation code unlocks all Pro features immediately with a 30-day countdown timer.
+            Strict 1-time single-device code: once redeemed, it is permanently marked USED and cannot be shared on another phone or browser.
           </p>
         </form>
 

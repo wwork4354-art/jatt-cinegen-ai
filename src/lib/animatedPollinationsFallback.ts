@@ -1,9 +1,10 @@
 import {
-  fetchThreeVideoKeyframesParallel,
+  fetchMultiSceneKeyframesParallel,
   type FastKeyframeResult,
 } from './freeImageWaterfall';
 import {
   enhanceTextToVideoPromptFraming,
+  normalizeVideoContentType,
   type VideoContentTypeId,
 } from '../../shared/videoPromptFraming';
 import type {
@@ -161,30 +162,62 @@ function drawCoverMotion(
   ctx.restore();
 }
 
-async function resolveScenePrompts(prompt: string, style: StylePresetId): Promise<[string, string, string]> {
+async function resolveScenePrompts(
+  prompt: string,
+  style: StylePresetId,
+  videoType: VideoContentTypeId | undefined,
+  sceneCount: number
+): Promise<string[]> {
+  const normalizedType = normalizeVideoContentType(videoType);
   const framedBase = enhanceTextToVideoPromptFraming(prompt);
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 4000);
+    const timer = window.setTimeout(() => controller.abort(), 5500);
     const res = await fetch('/api/expand-scenes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({ prompt: framedBase, style }),
+      body: JSON.stringify({
+        prompt: framedBase,
+        style,
+        videoType: normalizedType,
+        sceneCount,
+      }),
     });
     window.clearTimeout(timer);
     if (res.ok) {
       const data = (await res.json()) as { scenes?: string[] };
-      if (Array.isArray(data.scenes) && data.scenes.length >= 3) {
-        return [
-          enhanceTextToVideoPromptFraming(data.scenes[0]),
-          enhanceTextToVideoPromptFraming(data.scenes[1]),
-          enhanceTextToVideoPromptFraming(data.scenes[2]),
-        ];
+      if (Array.isArray(data.scenes) && data.scenes.length >= sceneCount) {
+        return data.scenes
+          .slice(0, sceneCount)
+          .map((s) => enhanceTextToVideoPromptFraming(s));
       }
     }
   } catch {
     // Use local progressive shot breakdown fallback
+  }
+
+  if (sceneCount >= 6) {
+    return [
+      enhanceTextToVideoPromptFraming(
+        `Scene 1 wide 4K establishing live-action shot, real human actors with natural skin pores and authentic environment, ${framedBase}`
+      ),
+      enhanceTextToVideoPromptFraming(
+        `Scene 2 medium tracking live-action shot, natural expressive facial features and fluid movement, ${framedBase}`
+      ),
+      enhanceTextToVideoPromptFraming(
+        `Scene 3 close-up 85mm portrait shot, crisp realistic eyes and natural rim lighting, ${framedBase}`
+      ),
+      enhanceTextToVideoPromptFraming(
+        `Scene 4 over-the-shoulder dialogue reaction shot, live-action depth of field, ${framedBase}`
+      ),
+      enhanceTextToVideoPromptFraming(
+        `Scene 5 dynamic low-angle Steadicam action progression, photorealistic motion blur, ${framedBase}`
+      ),
+      enhanceTextToVideoPromptFraming(
+        `Scene 6 golden-hour cinematic finale shot, crisp natural highlights and atmospheric realism, ${framedBase}`
+      ),
+    ];
   }
 
   return [
@@ -221,34 +254,64 @@ export async function renderAnimatedPollinationsFallback(
   } = params;
 
   const { width, height } = getDimensions(aspectRatio, quality);
-  const totalSeconds = duration === '5s' ? 5 : 15;
+  const isExtendedPro = duration === '10m';
+  const totalSeconds = isExtendedPro ? 22 : 5;
+  const targetSceneCount = isExtendedPro ? 6 : 3;
+  const highRes = quality === '4k' || isExtendedPro;
 
   const cleanupUrls: string[] = [];
   let keyframes: HTMLImageElement[] = [];
   let sceneDescriptions: string[] | undefined;
 
-  if (mode === 'image-to-video' && imageDataUrl) {
-    onProgress(52, 'Video APIs busy — animating your photo via Pollinations fallback...');
-    const refImg = await loadImageElement(imageDataUrl);
-    keyframes = [refImg];
-  } else {
-    onProgress(48, 'Video APIs unavailable — fetching Pollinations AI scenes for fallback...');
-    const scenePrompts = await resolveScenePrompts(prompt, style);
-    sceneDescriptions = scenePrompts;
-    const fetched: [FastKeyframeResult, FastKeyframeResult, FastKeyframeResult] =
-      await fetchThreeVideoKeyframesParallel({
-        basePrompt: prompt,
-        scenePrompts,
-        aspectRatio,
-        style,
-        videoType,
-        onStatus: (msg) => onProgress(58, msg),
-      });
-    keyframes = fetched.map((f) => {
+  onProgress(
+    48,
+    isExtendedPro
+      ? 'Preparing 6 connected 4K live-action scenes & synchronized voiceover in parallel...'
+      : 'Fetching scenes & voiceover in parallel...'
+  );
+
+  // Run soundtrack synthesis concurrently with visual scene/keyframe fetching for fast loading
+  const soundtrackPromise = generateUnifiedVideoSoundtrack({
+    prompt: rawSpeechPrompt || prompt,
+    voiceoverScript,
+    durationSeconds: totalSeconds,
+    voiceLanguageId: voiceLanguageId || voiceTranslateCode,
+    voiceLanguageCode: voiceTranslateCode,
+    voiceoverEnabled: Boolean(voiceoverEnabled),
+    backgroundMusicFile: backgroundMusicFile ?? null,
+    style,
+    videoType,
+    geminiKey,
+    groqKey,
+    openRouterKey,
+  }).catch(() => null);
+
+  const visualPromise = (async () => {
+    if (mode === 'image-to-video' && imageDataUrl) {
+      onProgress(52, 'Animating your photo with cinematic camera motion...');
+      const refImg = await loadImageElement(imageDataUrl);
+      return { frames: [refImg], scenes: undefined as string[] | undefined };
+    }
+    const scenePrompts = await resolveScenePrompts(prompt, style, videoType, targetSceneCount);
+    const fetched: FastKeyframeResult[] = await fetchMultiSceneKeyframesParallel({
+      basePrompt: prompt,
+      scenePrompts,
+      aspectRatio,
+      style,
+      videoType,
+      highRes,
+      onStatus: (msg) => onProgress(58, msg),
+    });
+    const imgs = fetched.map((f) => {
       cleanupUrls.push(f.objectUrl);
       return f.img;
     });
-  }
+    return { frames: imgs, scenes: scenePrompts };
+  })();
+
+  const [soundtrackResult, visualResult] = await Promise.all([soundtrackPromise, visualPromise]);
+  keyframes = visualResult.frames;
+  sceneDescriptions = visualResult.scenes;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -274,31 +337,17 @@ export async function renderAnimatedPollinationsFallback(
   let hasSpokenTrack = false;
   let narrationText = (voiceoverScript || rawSpeechPrompt || prompt).trim();
 
-  try {
-    const soundtrack = await generateUnifiedVideoSoundtrack({
-      prompt: rawSpeechPrompt || prompt,
-      voiceoverScript,
-      durationSeconds: totalSeconds,
-      voiceLanguageId: voiceLanguageId || voiceTranslateCode,
-      voiceLanguageCode: voiceTranslateCode,
-      voiceoverEnabled: Boolean(voiceoverEnabled),
-      backgroundMusicFile: backgroundMusicFile ?? null,
-      style,
-      videoType,
-      geminiKey,
-      groqKey,
-      openRouterKey,
-    });
-    soundtrackWavBlob = soundtrack.wavBlob;
-    hasSpokenTrack = soundtrack.hasSpeechTrack;
-    narrationText = soundtrack.narrationText;
+  if (soundtrackResult) {
+    soundtrackWavBlob = soundtrackResult.wavBlob;
+    hasSpokenTrack = soundtrackResult.hasSpeechTrack;
+    narrationText = soundtrackResult.narrationText;
 
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctxInstance = new AudioCtx();
     try {
-      const decoded = await ctxInstance.decodeAudioData(await soundtrack.wavBlob.arrayBuffer());
+      const decoded = await ctxInstance.decodeAudioData(await soundtrackResult.wavBlob.arrayBuffer());
       const dest = ctxInstance.createMediaStreamDestination();
       const gain = ctxInstance.createGain();
       gain.gain.value = 0.92;
@@ -314,14 +363,12 @@ export async function renderAnimatedPollinationsFallback(
     } catch {
       ctxInstance.close().catch(() => {});
     }
-  } catch {
-    // Fallback gracefully if audio synthesis fails
   }
 
   const finalStream = new MediaStream(combinedTracks);
   const hasAudio = combinedTracks.some((t) => t.kind === 'audio');
   const mimeType = chooseSupportedMimeType(hasAudio);
-  const bitrate = quality === '4k' ? 12_000_000 : quality === '1080p' ? 5_800_000 : 3_000_000;
+  const bitrate = quality === '4k' ? 14_000_000 : quality === '1080p' ? 5_800_000 : 3_000_000;
 
   let recorder: MediaRecorder;
   try {

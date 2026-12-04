@@ -62,6 +62,7 @@ import {
   notifyServerSubscriptionExpired,
   readAdminUnlockedFlag,
   readStoredAdminToken,
+  readStoredProToken,
   saveLocalSubscription,
   writeAdminUnlockedFlag,
   writeStoredAdminToken,
@@ -780,7 +781,7 @@ export default function App() {
 
   const triggerAdminVault = useCallback(() => {
     if (isAdminUnlocked && adminToken) {
-      setAdminPanelTab('api-keys');
+      setAdminPanelTab('payments');
       setIsAdminApprovalOpen(true);
     } else {
       setIsAdminVaultPromptOpen(true);
@@ -973,7 +974,7 @@ export default function App() {
         fallbackText = await tryOpenAiCompatible(
           'https://openrouter.ai/api/v1/chat/completions',
           activeOpenRouterKey,
-          ['meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free'],
+          ['meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-72b-instruct:free'],
           {
             'HTTP-Referer': window.location.origin,
             'X-Title': 'Jatt CineGen AI',
@@ -1506,6 +1507,8 @@ export default function App() {
             digenKey: activeDigenKey || undefined,
             clientId: subscriptionRef.current.clientId,
             deviceFingerprint: subscriptionRef.current.deviceFingerprint,
+            proToken:
+              subscriptionRef.current.proActivationToken || readStoredProToken() || undefined,
           }),
         });
 
@@ -1810,7 +1813,7 @@ export default function App() {
           backgroundMusicFile,
           style: stylePreset,
           videoType,
-          durationSeconds: duration === '5s' ? 5 : 15,
+          durationSeconds: duration === '5s' ? 5 : 22,
           keepExistingAudioIfPresent: true,
           existingAudioWavBlob: fallbackResult.audioWavBlob,
           precomputedNarrationText: fallbackResult.narrationText,
@@ -2010,7 +2013,7 @@ export default function App() {
         voiceoverEnabled: speechRequested,
         backgroundMusicFile,
         style: stylePreset,
-        durationSeconds: duration === '5s' ? 5 : 15,
+        durationSeconds: duration === '5s' ? 5 : 22,
         keepExistingAudioIfPresent: true,
         existingAudioWavBlob: rendered.audioWavBlob,
         precomputedNarrationText: rendered.narrationText,
@@ -2381,6 +2384,8 @@ export default function App() {
           imageDataUrl: activeTab === 'image-to-video' ? imagePayload : undefined,
           clientId: subscriptionRef.current.clientId,
           deviceFingerprint: subscriptionRef.current.deviceFingerprint,
+          proToken:
+            subscriptionRef.current.proActivationToken || readStoredProToken() || undefined,
         }),
       });
 
@@ -2676,7 +2681,7 @@ export default function App() {
         }}
         onOpenAdminApprovals={() => {
           if (isAdminUnlocked && adminToken) {
-            setAdminPanelTab('api-keys');
+            setAdminPanelTab('payments');
             setIsAdminApprovalOpen(true);
           } else {
             triggerAdminVault();
@@ -3038,7 +3043,7 @@ export default function App() {
             setSubscription(upgraded);
             saveLocalSubscription(upgraded);
           }
-          setAdminPanelTab('api-keys');
+          setAdminPanelTab('payments');
           setIsAdminApprovalOpen(true);
         }}
         onClose={() => setIsAdminVaultPromptOpen(false)}
@@ -3114,16 +3119,18 @@ export default function App() {
             pendingRequestId: payment.id,
           }));
         }}
-        onProActivated={(startDate, expiryDate) => {
+        onProActivated={(startDate, expiryDate, proActivationToken) => {
           const activated = buildActivatedProState(
             subscriptionRef.current,
             startDate,
-            expiryDate
+            expiryDate,
+            proActivationToken
           );
           subscriptionRef.current = activated;
           setSubscription(activated);
           saveLocalSubscription(activated);
         }}
+        onOpenAdminLogin={() => setIsAdminVaultPromptOpen(true)}
         onRefreshStatus={syncSubscriptionFromServer}
       />
 

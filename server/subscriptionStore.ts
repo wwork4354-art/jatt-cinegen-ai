@@ -6,6 +6,7 @@ import {
   sanitizeUserText,
 } from '../shared/securityShield.ts';
 import {
+  CODE_ALREADY_USED_MESSAGE,
   CODE_LOCKED_OTHER_DEVICE_MESSAGE,
   DAILY_FREE_CREDITS,
   DAILY_LIMIT_REACHED_MESSAGE,
@@ -40,6 +41,7 @@ export interface ServerClientSubscription {
   subscriptionExpiryDate: number | null;
   updatedAt: number;
   isAdminVip?: boolean;
+  proActivationToken?: string | null;
 }
 
 export interface StoredEngineKeys {
@@ -78,6 +80,7 @@ interface PersistedStoreData {
   adminEngineKeys?: StoredEngineKeys;
   customBackendUrl?: string;
   adminTokenSecret?: string;
+  proTokenSecret?: string;
   revokedAdminTokenIds?: string[];
 }
 
@@ -113,6 +116,8 @@ function ensureStoreLoaded(): PersistedStoreData {
           typeof parsed.customBackendUrl === 'string' ? parsed.customBackendUrl : '',
         adminTokenSecret:
           typeof parsed.adminTokenSecret === 'string' ? parsed.adminTokenSecret : undefined,
+        proTokenSecret:
+          typeof parsed.proTokenSecret === 'string' ? parsed.proTokenSecret : undefined,
         revokedAdminTokenIds: Array.isArray(parsed.revokedAdminTokenIds)
           ? parsed.revokedAdminTokenIds.filter((x): x is string => typeof x === 'string')
           : [],
@@ -291,9 +296,46 @@ export function issueAdminSessionToken(): string {
   return `${payloadB64}.${sigB64}`;
 }
 
-export function verifyAdminSessionToken(authHeader: string | undefined): boolean {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-  const candidate = authHeader.slice(7).trim();
+export function extractTokenFromHeaders(
+  authHeader?: string,
+  cookieHeader?: string,
+  cookieName = 'jatt_admin_session'
+): { token: string | undefined; viaCookie: boolean } {
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer.length >= 32) {
+      return { token: bearer, viaCookie: false };
+    }
+  }
+  if (cookieHeader) {
+    const parts = cookieHeader.split(';');
+    for (const part of parts) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const name = part.slice(0, eq).trim();
+      if (name === cookieName) {
+        const val = decodeURIComponent(part.slice(eq + 1).trim());
+        if (val.length >= 32) {
+          return { token: val, viaCookie: true };
+        }
+      }
+    }
+  }
+  return { token: undefined, viaCookie: false };
+}
+
+export function verifyAdminSessionToken(
+  authHeaderOrToken: string | undefined,
+  cookieHeader?: string
+): boolean {
+  let candidate = '';
+  if (authHeaderOrToken && authHeaderOrToken.startsWith('Bearer ')) {
+    candidate = authHeaderOrToken.slice(7).trim();
+  } else if (authHeaderOrToken && authHeaderOrToken.length >= 32) {
+    candidate = authHeaderOrToken.trim();
+  } else if (cookieHeader) {
+    candidate = extractTokenFromHeaders(undefined, cookieHeader).token || '';
+  }
   if (!candidate || candidate.length < 32) return false;
 
   const claims = parseSignedAdminToken(candidate);
@@ -307,9 +349,19 @@ export function verifyAdminSessionToken(authHeader: string | undefined): boolean
   return true;
 }
 
-export function revokeAdminSessionToken(authHeader: string | undefined): void {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return;
-  const candidate = authHeader.slice(7).trim();
+export function revokeAdminSessionToken(
+  authHeaderOrToken: string | undefined,
+  cookieHeader?: string
+): void {
+  let candidate = '';
+  if (authHeaderOrToken && authHeaderOrToken.startsWith('Bearer ')) {
+    candidate = authHeaderOrToken.slice(7).trim();
+  } else if (authHeaderOrToken && authHeaderOrToken.length >= 32) {
+    candidate = authHeaderOrToken.trim();
+  }
+  if (!candidate && cookieHeader) {
+    candidate = extractTokenFromHeaders(undefined, cookieHeader).token || '';
+  }
   if (!candidate) return;
   const claims = parseSignedAdminToken(candidate);
   if (!claims) return;
@@ -324,6 +376,108 @@ export function revokeAdminSessionToken(authHeader: string | undefined): void {
       store.revokedAdminTokenIds = store.revokedAdminTokenIds.slice(0, 200);
     }
     persistStore();
+  }
+}
+
+function getOrCreateProTokenSecret(): string {
+  const envSecret = (process.env.PRO_TOKEN_SECRET || '').trim();
+  if (envSecret.length >= 32) return envSecret;
+
+  const store = ensureStoreLoaded();
+  if (!store.proTokenSecret || store.proTokenSecret.length < 32) {
+    store.proTokenSecret = crypto.randomBytes(32).toString('hex');
+    persistStore();
+  }
+  return store.proTokenSecret;
+}
+
+export function issueProActivationToken(input: {
+  clientId: string;
+  deviceFingerprint: string;
+  lockedDeviceId: string;
+  code: string;
+  startDate: number;
+  expiryDate: number;
+}): string {
+  const payload = {
+    c: input.clientId,
+    d: input.deviceFingerprint,
+    l: input.lockedDeviceId,
+    k: normalizeVoucherCode(input.code),
+    s: input.startDate,
+    e: input.expiryDate,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', getOrCreateProTokenSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sigB64}`;
+}
+
+export function verifyProActivationToken(
+  tokenRaw: string | undefined | null,
+  clientIdRaw?: string,
+  deviceFingerprintRaw?: string
+): {
+  valid: boolean;
+  startDate: number;
+  expiryDate: number;
+  lockedDeviceId: string;
+  code: string;
+} | null {
+  const token = (tokenRaw || '').trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+
+  const expectedSig = crypto
+    .createHmac('sha256', getOrCreateProTokenSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      c?: string;
+      d?: string;
+      l?: string;
+      k?: string;
+      s?: number;
+      e?: number;
+    };
+    if (
+      typeof claims.s !== 'number' ||
+      typeof claims.e !== 'number' ||
+      typeof claims.l !== 'string' ||
+      Date.now() > claims.e
+    ) {
+      return null;
+    }
+
+    const reqFp = sanitizeDeviceFingerprint(deviceFingerprintRaw || '');
+    const reqClient = sanitizeClientId(clientIdRaw || '');
+    if (reqFp && claims.d && reqFp !== claims.d) {
+      const combined = buildCombinedDeviceLockId(reqFp, reqClient);
+      if (combined !== claims.l) {
+        return null;
+      }
+    }
+
+    return {
+      valid: true,
+      startDate: claims.s,
+      expiryDate: claims.e,
+      lockedDeviceId: claims.l,
+      code: claims.k || '',
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -518,7 +672,8 @@ function syncSubscriptionToSupabaseAsync(sub: ServerClientSubscription): void {
 
 export function getOrEvaluateClientSubscription(
   clientIdRaw: string,
-  deviceFingerprintRaw?: string
+  deviceFingerprintRaw?: string,
+  proTokenRaw?: string | null
 ): ServerClientSubscription {
   const { canonicalKey, clientId, deviceFingerprint } = resolveCanonicalKey(
     clientIdRaw,
@@ -527,25 +682,58 @@ export function getOrEvaluateClientSubscription(
   const store = ensureStoreLoaded();
   const now = Date.now();
   const existing = store.subscriptions[canonicalKey];
+  const verifiedToken = verifyProActivationToken(
+    proTokenRaw,
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
 
   if (!existing) {
-    const created = createInitialDeviceSubscription(clientId, deviceFingerprint, now);
+    let created = createInitialDeviceSubscription(clientId, deviceFingerprint, now);
+    if (verifiedToken) {
+      created = {
+        ...created,
+        planStatus: 'pro',
+        credits: PRO_UNLIMITED_CREDITS,
+        subscriptionStartDate: verifiedToken.startDate,
+        subscriptionExpiryDate: verifiedToken.expiryDate,
+        proActivationToken: proTokenRaw || null,
+      };
+    }
     store.subscriptions[canonicalKey] = created;
     persistStore();
     syncSubscriptionToSupabaseAsync(created);
     return created;
   }
 
-  const { updated, changed } = evaluateSubscriptionWindow(
-    {
-      ...existing,
-      clientId: clientId !== 'anonymous' ? clientId : existing.clientId,
-      deviceFingerprint: existing.deviceFingerprint || deviceFingerprint,
-    },
-    now
-  );
+  let baseExisting = {
+    ...existing,
+    clientId: clientId !== 'anonymous' ? clientId : existing.clientId,
+    deviceFingerprint: existing.deviceFingerprint || deviceFingerprint,
+  };
+  let hydratedFromToken = false;
+  if (
+    verifiedToken &&
+    baseExisting.isAdminVip !== true &&
+    (baseExisting.planStatus !== 'pro' ||
+      !baseExisting.subscriptionExpiryDate ||
+      baseExisting.subscriptionExpiryDate < verifiedToken.expiryDate)
+  ) {
+    baseExisting = {
+      ...baseExisting,
+      planStatus: 'pro',
+      credits: PRO_UNLIMITED_CREDITS,
+      subscriptionStartDate: verifiedToken.startDate,
+      subscriptionExpiryDate: verifiedToken.expiryDate,
+      proActivationToken: proTokenRaw || baseExisting.proActivationToken || null,
+      updatedAt: now,
+    };
+    hydratedFromToken = true;
+  }
 
-  if (changed) {
+  const { updated, changed } = evaluateSubscriptionWindow(baseExisting, now);
+
+  if (changed || hydratedFromToken) {
     store.subscriptions[canonicalKey] = updated;
     persistStore();
     syncSubscriptionToSupabaseAsync(updated);
@@ -556,10 +744,17 @@ export function getOrEvaluateClientSubscription(
 
 export function isDeviceOrClientProActive(
   clientIdRaw?: string,
-  deviceFingerprintRaw?: string
+  deviceFingerprintRaw?: string,
+  proTokenRaw?: string | null
 ): boolean {
+  const verifiedToken = verifyProActivationToken(
+    proTokenRaw,
+    clientIdRaw,
+    deviceFingerprintRaw
+  );
+  if (verifiedToken) return true;
   if (!clientIdRaw && !deviceFingerprintRaw) return false;
-  const sub = getOrEvaluateClientSubscription(clientIdRaw || '', deviceFingerprintRaw);
+  const sub = getOrEvaluateClientSubscription(clientIdRaw || '', deviceFingerprintRaw, proTokenRaw);
   if (sub.isAdminVip === true) return true;
   return (
     sub.planStatus === 'pro' &&
@@ -573,6 +768,7 @@ export function consumeGenerationQuota(input: {
   deviceFingerprint?: string;
   duration?: '5s' | '10m' | '10s' | '15s';
   kind?: 'video' | 'image';
+  proToken?: string | null;
 }): {
   allowed: boolean;
   reason?: 'pro-duration' | 'daily-limit-reached';
@@ -585,7 +781,11 @@ export function consumeGenerationQuota(input: {
   );
   const store = ensureStoreLoaded();
   const now = Date.now();
-  const current = getOrEvaluateClientSubscription(clientId, deviceFingerprint);
+  const current = getOrEvaluateClientSubscription(
+    clientId,
+    deviceFingerprint,
+    input.proToken
+  );
 
   // Permanent Admin VIP: unlimited 5s & 10-Minute (10m) videos, 4K, zero daily limits
   if (current.isAdminVip === true) {
@@ -1068,6 +1268,8 @@ export function rejectPaymentRequest(
 export interface RedeemVoucherResult {
   ok: boolean;
   subscription?: ServerClientSubscription;
+  proActivationToken?: string;
+  alreadyUsed?: boolean;
   alreadyLockedSameDevice?: boolean;
   lockedToOtherDevice?: boolean;
   error?: string;
@@ -1121,30 +1323,19 @@ export function redeemVoucherCode(
     if (!sameCombinedLock && !sameExactClientAndDevice) {
       return {
         ok: false,
+        alreadyUsed: true,
         lockedToOtherDevice: true,
         error: CODE_LOCKED_OTHER_DEVICE_MESSAGE,
       };
     }
 
-    // Same device re-entering its own code within 30 days: keep active without extending expiry
-    const currentSub = getOrEvaluateClientSubscription(clientId, cleanDeviceFp);
-    const now = Date.now();
-    if (
-      currentSub.planStatus === 'pro' &&
-      typeof currentSub.subscriptionExpiryDate === 'number' &&
-      now <= currentSub.subscriptionExpiryDate
-    ) {
-      return {
-        ok: true,
-        alreadyLockedSameDevice: true,
-        subscription: currentSub,
-      };
-    }
-
+    // Strict single-use validation: once a voucher code is redeemed, mark permanently USED
+    // so even re-entering the same USED code is rejected cleanly (original device already keeps Pro active).
     return {
       ok: false,
-      error:
-        'This 30-day activation code has already been redeemed and expired on this device. Please purchase a new Rs. 300 plan.',
+      alreadyUsed: true,
+      alreadyLockedSameDevice: true,
+      error: CODE_ALREADY_USED_MESSAGE,
     };
   }
 
@@ -1153,7 +1344,21 @@ export function redeemVoucherCode(
   voucher.redeemedByClientId = clientId;
   voucher.redeemedByDeviceFingerprint = cleanDeviceFp;
   voucher.lockedDeviceId = serverCombinedLockId;
-  const subscription = activateProForClient(clientId, cleanDeviceFp);
+  const activatedSub = activateProForClient(clientId, cleanDeviceFp);
+  const proActivationToken = issueProActivationToken({
+    clientId,
+    deviceFingerprint: cleanDeviceFp,
+    lockedDeviceId: serverCombinedLockId,
+    code: voucher.code,
+    startDate: activatedSub.subscriptionStartDate ?? Date.now(),
+    expiryDate: activatedSub.subscriptionExpiryDate ?? Date.now() + THIRTY_DAYS_MS,
+  });
+  const canonical = resolveCanonicalKey(clientId, cleanDeviceFp).canonicalKey;
+  const subscriptionWithToken: ServerClientSubscription = {
+    ...activatedSub,
+    proActivationToken,
+  };
+  store.subscriptions[canonical] = subscriptionWithToken;
   persistStore();
 
   void syncRecordToSupabase(
@@ -1169,7 +1374,7 @@ export function redeemVoucherCode(
     'code'
   );
 
-  return { ok: true, subscription };
+  return { ok: true, subscription: subscriptionWithToken, proActivationToken };
 }
 
 export async function redeemVoucherCodeWithSupabaseCheck(
