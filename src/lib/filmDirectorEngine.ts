@@ -17,6 +17,11 @@ import {
   compressAudioPayloadIfNeeded,
   compressImageDataUrl,
 } from './payloadCompressor';
+import {
+  adaptDialogueClientSide,
+  resolveClientAiKeys,
+  synthesizeGeminiClientTtsAudio,
+} from './clientDialogueAudio';
 import { getVoiceLanguageById } from './voiceLanguages';
 
 export interface CharacterVoiceResult {
@@ -173,17 +178,29 @@ export async function synthesizeCharacterVoiceAudio(
 
   let decodedSource: AudioBuffer | null = null;
   const tempCtx = new AudioContext();
+  const keys = resolveClientAiKeys();
+  const adapted = await adaptDialogueClientSide({
+    rawPrompt: text.trim(),
+    explicitDialogue: text.trim(),
+    voiceLanguageId: langMeta.id,
+    ...keys,
+  });
+  const spokenScript = adapted.adaptedText.trim() || text.trim();
 
   try {
     const res = await fetch('/api/tts-audio', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        text: text.trim(),
-        explicitDialogue: text.trim(),
+        text: spokenScript,
+        explicitDialogue: spokenScript,
         voiceLanguageId: langMeta.id,
         languageCode: ttsLangCode,
         adaptToLanguage: true,
+        geminiKey: keys.geminiKey || undefined,
+        openRouterKey: keys.openRouterKey || undefined,
+        groqKey: keys.groqKey || undefined,
+        togetherKey: keys.togetherKey || undefined,
       }),
     });
 
@@ -196,13 +213,30 @@ export async function synthesizeCharacterVoiceAudio(
       }
     }
   } catch {
-    // Fall through to cadence buffer
-  } finally {
-    tempCtx.close().catch(() => {});
+    // Try direct client-side Gemini Audio API below
   }
 
+  if (!decodedSource && keys.geminiKey) {
+    try {
+      const geminiUrl = await synthesizeGeminiClientTtsAudio({
+        text: spokenScript,
+        voiceLanguageId: langMeta.id,
+        geminiKey: keys.geminiKey,
+      });
+      if (geminiUrl) {
+        const audioRes = await fetch(geminiUrl);
+        const arrBuf = await audioRes.arrayBuffer();
+        decodedSource = await tempCtx.decodeAudioData(arrBuf);
+      }
+    } catch {
+      // Fall through to cadence buffer
+    }
+  }
+
+  tempCtx.close().catch(() => {});
+
   if (!decodedSource) {
-    decodedSource = createSyntheticSpeechCadenceBuffer(text, character);
+    decodedSource = createSyntheticSpeechCadenceBuffer(spokenScript, character);
   }
 
   // Apply voice gender/age DSP timbre shaping using OfflineAudioContext

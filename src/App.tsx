@@ -33,6 +33,10 @@ import {
   muxVideoWithAudioToMp4,
 } from './lib/videoAudioEngine';
 import {
+  adaptDialogueClientSide,
+  synthesizeGeminiClientTtsAudio,
+} from './lib/clientDialogueAudio';
+import {
   enhanceTextToVideoPromptFraming,
   type VideoContentTypeId,
 } from '../shared/videoPromptFraming';
@@ -1055,18 +1059,31 @@ export default function App() {
               }
             : p
         );
+        const adaptedClient = await adaptDialogueClientSide({
+          rawPrompt: trimmedDialogue,
+          explicitDialogue: trimmedDialogue,
+          voiceLanguageId: activeVoice.id,
+          geminiKey: activeGeminiKey || undefined,
+          groqKey: activeGroqKey || undefined,
+          openRouterKey: activeOpenRouterKey || undefined,
+          togetherKey: activeTogetherKey || undefined,
+        });
+        const preparedDialogue = adaptedClient.adaptedText.trim() || trimmedDialogue;
+        effectiveDisplayLabel = preparedDialogue;
+
+        let gotLipAudioUrl: string | null = null;
         try {
           const isShahmukhiLipSync =
             (activeVoice.id === 'pa-PK' ||
               activeVoice.id === 'pa-FSD' ||
-              /[\u0600-\u06FF]/.test(trimmedDialogue)) &&
+              /[\u0600-\u06FF]/.test(preparedDialogue)) &&
             activeVoice.translateHintCode === 'pa';
           const ttsRes = await fetch('/api/tts-audio', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              text: trimmedDialogue,
-              explicitDialogue: trimmedDialogue,
+              text: preparedDialogue,
+              explicitDialogue: preparedDialogue,
               voiceLanguageId: activeVoice.id,
               languageCode: isShahmukhiLipSync ? 'ur' : activeVoice.translateHintCode,
               adaptToLanguage: true,
@@ -1085,14 +1102,30 @@ export default function App() {
               effectiveDisplayLabel = ttsData.adaptedText.trim();
             }
             if (ttsData.audioDataUrl) {
-              const rawBlob = dataUrlToBlob(ttsData.audioDataUrl);
-              const compressedAudio = await compressAudioPayloadIfNeeded(rawBlob, 1_500_000);
-              audioBlob = compressedAudio.blob;
-              audioDataUrl = compressedAudio.dataUrl;
+              gotLipAudioUrl = ttsData.audioDataUrl;
             }
           }
         } catch {
-          // Proceed with Canvas Animator fallback speech cadence if offline
+          // Try direct client-side Gemini Audio API below
+        }
+
+        if (!gotLipAudioUrl && activeGeminiKey) {
+          gotLipAudioUrl = await synthesizeGeminiClientTtsAudio({
+            text: effectiveDisplayLabel,
+            voiceLanguageId: activeVoice.id,
+            geminiKey: activeGeminiKey,
+          });
+        }
+
+        if (gotLipAudioUrl) {
+          try {
+            const rawBlob = dataUrlToBlob(gotLipAudioUrl);
+            const compressedAudio = await compressAudioPayloadIfNeeded(rawBlob, 1_500_000);
+            audioBlob = compressedAudio.blob;
+            audioDataUrl = compressedAudio.dataUrl;
+          } catch {
+            // Proceed with Canvas Animator fallback speech cadence if decode fails
+          }
         }
       }
 
@@ -1204,7 +1237,7 @@ export default function App() {
                     hasAudio: true,
                     hasSpokenVoice: true,
                     voiceoverText: muxed.narrationText || effectiveDisplayLabel,
-                    voiceoverLang: activeVoice.speechCode,
+                    voiceoverLang: activeVoice.id,
                   };
 
                   await persistNewCreation(item);
@@ -1279,7 +1312,7 @@ export default function App() {
               hasAudio: true,
               hasSpokenVoice: true,
               voiceoverText: muxed.narrationText || effectiveDisplayLabel,
-              voiceoverLang: activeVoice.speechCode,
+              voiceoverLang: activeVoice.id,
             };
             await persistNewCreation(item);
             return;
@@ -1370,7 +1403,7 @@ export default function App() {
         hasAudio: true,
         hasSpokenVoice: true,
         voiceoverText: muxedLip.narrationText || effectiveDisplayLabel,
-        voiceoverLang: activeVoice.speechCode,
+        voiceoverLang: activeVoice.id,
       };
 
       await persistNewCreation(item);
@@ -1593,7 +1626,7 @@ export default function App() {
                   hasAudio: true,
                   hasSpokenVoice: muxed.hasSpokenTrack,
                   voiceoverText: muxed.narrationText,
-                  voiceoverLang: activeVoice.speechCode,
+                  voiceoverLang: activeVoice.id,
                 };
 
                 await persistNewCreation(item);
@@ -1690,7 +1723,7 @@ export default function App() {
             hasAudio: true,
             hasSpokenVoice: muxed.hasSpokenTrack,
             voiceoverText: muxed.narrationText,
-            voiceoverLang: activeVoice.speechCode,
+            voiceoverLang: activeVoice.id,
           };
 
           await persistNewCreation(item);
@@ -1815,7 +1848,7 @@ export default function App() {
           hasAudio: true,
           hasSpokenVoice: Boolean(muxedFallback.hasSpokenTrack),
           voiceoverText: muxedFallback.narrationText || fallbackResult.narrationText,
-          voiceoverLang: activeVoice.speechCode,
+          voiceoverLang: activeVoice.id,
         };
 
         await persistNewCreation(fallbackItem);
@@ -2013,7 +2046,7 @@ export default function App() {
         hasAudio: true,
         hasSpokenVoice: Boolean(muxedMotion.hasSpokenTrack),
         voiceoverText: muxedMotion.narrationText || rendered.narrationText,
-        voiceoverLang: activeVoice.speechCode,
+        voiceoverLang: activeVoice.id,
       };
 
       await persistNewCreation(item);
@@ -2124,6 +2157,10 @@ export default function App() {
         voiceLanguageCode: firstSpeakerVoice.translateHintCode,
         voiceoverEnabled: true,
         keepExistingAudioIfPresent: true,
+        geminiKey: (engineVaultKeys.geminiKey || envGemini).trim() || undefined,
+        groqKey: (engineVaultKeys.groqKey || envGroq).trim() || undefined,
+        openRouterKey: (engineVaultKeys.openRouterKey || envOpenRouter).trim() || undefined,
+        togetherKey: (engineVaultKeys.togetherKey || envTogether).trim() || undefined,
         onProgress: (pct, msg) => {
           setProgress((p) => (p.active ? { ...p, percent: pct, statusMessage: msg } : p));
         },
@@ -2151,8 +2188,8 @@ export default function App() {
         blob: muxedFilm.blob,
         hasAudio: true,
         hasSpokenVoice: true,
-        voiceoverText: firstLine,
-        voiceoverLang: firstSpeakerVoice.speechCode,
+        voiceoverText: muxedFilm.narrationText || firstLine,
+        voiceoverLang: firstSpeakerVoice.id,
       };
 
       await persistNewCreation(item);
@@ -2457,7 +2494,7 @@ export default function App() {
         hasAudio: Boolean(blob),
         hasSpokenVoice,
         voiceoverText,
-        voiceoverLang: activeVoice.speechCode,
+        voiceoverLang: activeVoice.id,
       };
 
       await persistNewCreation(item);

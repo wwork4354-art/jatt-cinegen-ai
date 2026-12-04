@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pause,
   Play,
@@ -6,7 +6,18 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  isNonEnglishVoiceSelection,
+  resolveVoiceDialectProfile,
+} from '../../shared/dialogueExtractor';
 import type { CreationItem } from '../types/studio';
+import {
+  adaptDialogueClientSide,
+  findStrictSouthAsianSpeechVoice,
+  needsDialectScriptAdaptation,
+  resolveClientAiKeys,
+  synthesizeGeminiClientTtsAudio,
+} from '../lib/clientDialogueAudio';
 import {
   detectVideoHasAudioTrack,
   extractCleanNarrationText,
@@ -25,15 +36,63 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [detectedNoAudioTrack, setDetectedNoAudioTrack] = useState(false);
 
+  const voiceProfile = useMemo(
+    () => resolveVoiceDialectProfile(creation.voiceoverLang || 'en'),
+    [creation.voiceoverLang]
+  );
+
+  const [resolvedDialogueText, setResolvedDialogueText] = useState<string>(() => {
+    const raw =
+      creation.voiceoverText?.trim() ||
+      extractCleanNarrationText(creation.prompt || '', undefined, creation.voiceoverLang);
+    return raw;
+  });
+
   const companionCtxRef = useRef<AudioContext | null>(null);
   const companionGainRef = useRef<GainNode | null>(null);
   const companionOscsRef = useRef<OscillatorNode[]>([]);
+  const companionSpeechAudioRef = useRef<HTMLAudioElement | null>(null);
+  const cachedTtsDataUrlRef = useRef<string | null>(null);
+  const cachedTtsTextRef = useRef<string>('');
   const lastTimeRef = useRef(0);
   const isMutedRef = useRef(false);
   const volumeRef = useRef(1);
+  const resolvedDialogueRef = useRef(resolvedDialogueText);
 
   isMutedRef.current = isMuted;
   volumeRef.current = volume;
+  resolvedDialogueRef.current = resolvedDialogueText;
+
+  // Ensure displayed dialogue on screen is never stale/English if a non-English dialect is active
+  useEffect(() => {
+    let cancelled = false;
+    const initial =
+      creation.voiceoverText?.trim() ||
+      extractCleanNarrationText(creation.prompt || '', undefined, voiceProfile.id);
+
+    setResolvedDialogueText(initial);
+    cachedTtsDataUrlRef.current = null;
+    cachedTtsTextRef.current = '';
+
+    if (
+      isNonEnglishVoiceSelection(voiceProfile.id) &&
+      needsDialectScriptAdaptation(initial, voiceProfile)
+    ) {
+      void adaptDialogueClientSide({
+        rawPrompt: creation.prompt || initial,
+        explicitDialogue: creation.voiceoverText,
+        voiceLanguageId: voiceProfile.id,
+      }).then((res) => {
+        if (!cancelled && res.adaptedText.trim()) {
+          setResolvedDialogueText(res.adaptedText.trim());
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [creation.id, creation.prompt, creation.voiceoverText, voiceProfile]);
 
   const stopCompanionAudio = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -41,6 +100,14 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
         window.speechSynthesis.cancel();
       } catch {
         // Ignore speech cancel error
+      }
+    }
+    if (companionSpeechAudioRef.current) {
+      try {
+        companionSpeechAudioRef.current.pause();
+        companionSpeechAudioRef.current.currentTime = 0;
+      } catch {
+        // Ignore HTMLAudioElement cleanup error
       }
     }
     for (const osc of companionOscsRef.current) {
@@ -69,7 +136,7 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
     try {
       const ctx = new AudioCtx();
       const gain = ctx.createGain();
-      gain.gain.value = isMutedRef.current ? 0 : volumeRef.current * 0.18;
+      gain.gain.value = isMutedRef.current ? 0 : volumeRef.current * 0.16;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
@@ -107,42 +174,131 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
     }
   }, [creation.prompt, creation.style, creation.sourceMode]);
 
-  const speakFallbackNarration = useCallback(() => {
+  const playTtsUrlInSync = useCallback(async (audioDataUrl: string) => {
     if (isMutedRef.current) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const text =
-      creation.voiceoverText?.trim() || extractCleanNarrationText(creation.prompt || '');
-    if (!text) return;
-
     try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      const targetCode = (creation.voiceoverLang || 'en-US').toLowerCase();
-      const voices = window.speechSynthesis.getVoices();
-      const hasShahmukhi = /[\u0600-\u06FF]/.test(text);
-      const matchedVoice =
-        voices.find((v) => v.lang.toLowerCase() === targetCode) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(targetCode.split('-')[0])) ||
-        (hasShahmukhi
-          ? voices.find((v) => v.lang.toLowerCase().startsWith('ur')) ||
-            voices.find((v) => v.lang.toLowerCase().startsWith('pa'))
-          : undefined);
-      if (matchedVoice) {
-        utter.voice = matchedVoice;
-        utter.lang = matchedVoice.lang;
-      } else if (creation.voiceoverLang) {
-        utter.lang =
-          targetCode.startsWith('pa-pk') || targetCode.startsWith('skr')
-            ? 'ur-PK'
-            : creation.voiceoverLang;
+      if (companionSpeechAudioRef.current) {
+        companionSpeechAudioRef.current.pause();
       }
-      utter.volume = Math.max(0, Math.min(1, volumeRef.current));
-      utter.rate = 0.98;
-      window.speechSynthesis.speak(utter);
+      const audio = new Audio(audioDataUrl);
+      audio.volume = Math.max(0, Math.min(1, volumeRef.current));
+      audio.muted = isMutedRef.current;
+      companionSpeechAudioRef.current = audio;
+      await audio.play().catch(() => {});
     } catch {
-      // Ignore restricted speech synthesis
+      // Ignore HTMLAudio playback issue
     }
-  }, [creation.prompt, creation.voiceoverLang, creation.voiceoverText]);
+  }, []);
+
+  const speakFallbackNarration = useCallback(async () => {
+    if (isMutedRef.current || typeof window === 'undefined') return;
+
+    let spokenText =
+      resolvedDialogueRef.current?.trim() ||
+      creation.voiceoverText?.trim() ||
+      extractCleanNarrationText(creation.prompt || '', undefined, voiceProfile.id);
+
+    if (
+      isNonEnglishVoiceSelection(voiceProfile.id) &&
+      needsDialectScriptAdaptation(spokenText, voiceProfile)
+    ) {
+      const adapted = await adaptDialogueClientSide({
+        rawPrompt: creation.prompt || spokenText,
+        explicitDialogue: creation.voiceoverText,
+        voiceLanguageId: voiceProfile.id,
+      });
+      spokenText = adapted.adaptedText.trim();
+      if (spokenText) {
+        resolvedDialogueRef.current = spokenText;
+        setResolvedDialogueText(spokenText);
+      }
+    }
+
+    if (!spokenText || isMutedRef.current) return;
+
+    // 1. Strictly prefer authentic native South Asian speech (ur-PK / pa-IN / hi-IN) via cached/API/Gemini TTS
+    if (cachedTtsDataUrlRef.current && cachedTtsTextRef.current === spokenText) {
+      await playTtsUrlInSync(cachedTtsDataUrlRef.current);
+      return;
+    }
+
+    // 2. If browser has an authentic non-English South Asian voice (ur-PK / pa-IN / hi-IN), use it ONLY when verified non-English!
+    if ('speechSynthesis' in window) {
+      const voices = window.speechSynthesis.getVoices();
+      const strictVoice = findStrictSouthAsianSpeechVoice(
+        voices,
+        voiceProfile.id,
+        spokenText
+      );
+      if (strictVoice) {
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(spokenText);
+          utter.voice = strictVoice;
+          utter.lang = strictVoice.lang;
+          utter.volume = Math.max(0, Math.min(1, volumeRef.current));
+          utter.rate = 0.96;
+          window.speechSynthesis.speak(utter);
+          return;
+        } catch {
+          // Fall through to Gemini / backend TTS
+        }
+      }
+    }
+
+    // 3. NEVER fall back to en-US/en-GB Web Speech! Use /api/tts-audio or client Gemini Audio API
+    try {
+      const keys = resolveClientAiKeys();
+      const res = await fetch('/api/tts-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: spokenText.slice(0, 600),
+          rawPrompt: spokenText.slice(0, 600),
+          explicitDialogue: spokenText.slice(0, 600),
+          voiceLanguageId: voiceProfile.id,
+          languageCode: voiceProfile.gtxTranslateCode,
+          adaptToLanguage: true,
+          geminiKey: keys.geminiKey || undefined,
+          openRouterKey: keys.openRouterKey || undefined,
+          groqKey: keys.groqKey || undefined,
+          togetherKey: keys.togetherKey || undefined,
+        }),
+      });
+      if (res.ok && !isMutedRef.current) {
+        const data = (await res.json()) as {
+          audioDataUrl?: string;
+          languageUsed?: string;
+        };
+        const langOk =
+          !isNonEnglishVoiceSelection(voiceProfile.id) ||
+          (data.languageUsed || '').toLowerCase() !== 'en';
+        if (data.audioDataUrl && langOk) {
+          cachedTtsDataUrlRef.current = data.audioDataUrl;
+          cachedTtsTextRef.current = spokenText;
+          await playTtsUrlInSync(data.audioDataUrl);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to direct client Gemini Audio API
+    }
+
+    const geminiUrl = await synthesizeGeminiClientTtsAudio({
+      text: spokenText,
+      voiceLanguageId: voiceProfile.id,
+    });
+    if (geminiUrl && !isMutedRef.current) {
+      cachedTtsDataUrlRef.current = geminiUrl;
+      cachedTtsTextRef.current = spokenText;
+      await playTtsUrlInSync(geminiUrl);
+    }
+  }, [
+    creation.prompt,
+    creation.voiceoverText,
+    playTtsUrlInSync,
+    voiceProfile,
+  ]);
 
   const startCompanionForPlayback = useCallback(
     (forceNoEmbeddedAudio = false) => {
@@ -154,7 +310,7 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
         startCompanionAmbientSynth();
       }
       if (needsSpeech) {
-        speakFallbackNarration();
+        void speakFallbackNarration();
       }
     },
     [
@@ -207,9 +363,13 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
       el.muted = isMuted;
       el.volume = isMuted ? 0 : volume;
     }
+    if (companionSpeechAudioRef.current) {
+      companionSpeechAudioRef.current.muted = isMuted;
+      companionSpeechAudioRef.current.volume = isMuted ? 0 : volume;
+    }
     if (companionGainRef.current && companionCtxRef.current) {
       companionGainRef.current.gain.setTargetAtTime(
-        isMuted ? 0 : volume * 0.18,
+        isMuted ? 0 : volume * 0.16,
         companionCtxRef.current.currentTime,
         0.04
       );
@@ -233,11 +393,22 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
       el.muted = nextMuted;
       el.volume = nextMuted ? 0 : volumeRef.current;
     }
+    if (companionSpeechAudioRef.current) {
+      companionSpeechAudioRef.current.muted = nextMuted;
+      companionSpeechAudioRef.current.volume = nextMuted ? 0 : volumeRef.current;
+    }
 
     if (nextMuted) {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
+        } catch {
+          // Ignore
+        }
+      }
+      if (companionSpeechAudioRef.current) {
+        try {
+          companionSpeechAudioRef.current.pause();
         } catch {
           // Ignore
         }
@@ -266,6 +437,10 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
     if (el) {
       el.muted = nextMuted;
       el.volume = clamped;
+    }
+    if (companionSpeechAudioRef.current) {
+      companionSpeechAudioRef.current.muted = nextMuted;
+      companionSpeechAudioRef.current.volume = clamped;
     }
   }, []);
 
@@ -338,6 +513,13 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
                 if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
                   try {
                     window.speechSynthesis.cancel();
+                  } catch {
+                    // Ignore
+                  }
+                }
+                if (companionSpeechAudioRef.current) {
+                  try {
+                    companionSpeechAudioRef.current.pause();
                   } catch {
                     // Ignore
                   }
@@ -415,6 +597,21 @@ export function SyncedVideoPlayer({ creation }: SyncedVideoPlayerProps) {
           )}
         </button>
       </div>
+
+      {/* Live Spoken Dialogue Subtitle Strip (visible under video frame) */}
+      {resolvedDialogueText && (
+        <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-[#070A10] px-3 py-1.5 text-xs">
+          <span className="shrink-0 rounded-md border border-cyan-400/30 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+            {voiceProfile.nativeLabel} Voice
+          </span>
+          <p
+            dir="auto"
+            className="flex-1 text-right sm:text-left font-medium text-slate-100 leading-snug line-clamp-2"
+          >
+            {resolvedDialogueText}
+          </p>
+        </div>
+      )}
 
       {/* Synced Audio & Transport Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#0A0E15] px-3 py-2">

@@ -9,6 +9,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
+import { resolveVoiceDialectProfile } from '../../shared/dialogueExtractor';
 import { SyncedVideoPlayer } from './SyncedVideoPlayer';
 import type { UIStrings } from '../lib/i18n';
 import {
@@ -308,6 +309,22 @@ export function PreviewStage({
             <p className="truncate text-sm text-slate-200 max-w-xl">
               {activeCreation.prompt}
             </p>
+            {activeCreation.kind === 'video' && activeCreation.voiceoverText?.trim() && (
+              <div className="mt-2 rounded-xl border border-cyan-400/25 bg-cyan-500/[0.06] px-3 py-2 max-w-xl">
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-cyan-300">
+                  <Mic className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Spoken Dialogue ({resolveVoiceDialectProfile(activeCreation.voiceoverLang || 'en').nativeLabel})
+                  </span>
+                </div>
+                <p
+                  dir="auto"
+                  className="mt-1 text-sm font-medium leading-relaxed text-white select-text"
+                >
+                  {activeCreation.voiceoverText}
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">

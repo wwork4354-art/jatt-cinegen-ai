@@ -33,6 +33,7 @@ import {
 } from './shared/securityShield.ts';
 import {
   extractSpokenScript,
+  getLocalizedFallbackSpeech,
   resolveVoiceDialectProfile,
   type VoiceDialectProfile,
 } from './shared/dialogueExtractor.ts';
@@ -126,29 +127,45 @@ function getGeminiTtsClient(overrideKey?: string): GoogleGenAI | null {
 async function adaptSpokenLineForDialect(params: {
   script: string;
   profile: VoiceDialectProfile;
+  extractionMode?: 'explicit-dialogue' | 'quoted-dialogue' | 'scene-narration';
   geminiKey?: string;
   groqKey?: string;
   openRouterKey?: string;
   togetherKey?: string;
 }): Promise<string> {
-  const { script, profile, geminiKey, groqKey, openRouterKey, togetherKey } = params;
+  const { script, profile, extractionMode, geminiKey, groqKey, openRouterKey, togetherKey } = params;
   const trimmed = script.trim();
-  if (!trimmed) return trimmed;
+  const isNonEnglish = profile.id !== 'en';
+  if (!trimmed) {
+    return isNonEnglish ? getLocalizedFallbackSpeech(profile.id) : trimmed;
+  }
 
   const hasNonAscii = /[^\x20-\x7E\r\n\t]/.test(trimmed);
   const alreadyMatchesTargetScript = profile.requiredScriptPattern
     ? profile.requiredScriptPattern.test(trimmed)
     : !hasNonAscii;
 
+  if (!isNonEnglish && alreadyMatchesTargetScript) {
+    return trimmed;
+  }
   if (profile.id === 'en' && !hasNonAscii) {
     return trimmed;
   }
-  if (profile.id !== 'en' && alreadyMatchesTargetScript) {
-    return trimmed;
-  }
 
-  const systemPrompt = `You are a native ${profile.englishName} voiceover script adapter. ${profile.dialectAdaptationRule} Return ONLY the adapted spoken line ready for text-to-speech in ${profile.scriptName}, with no quotes, no stage directions, no camera notes, and no markdown.`;
-  const userPrompt = `Adapt/translate this spoken line strictly into ${profile.englishName} (${profile.scriptName}): ${trimmed}`;
+  const systemPrompt = `You are a native ${profile.englishName} voiceover & dialogue writer. ${profile.dialectAdaptationRule} Return ONLY the spoken dialogue line ready for text-to-speech in ${profile.scriptName}, with zero English words, no quotes, no stage directions, no camera notes, and no markdown.`;
+  const userPrompt =
+    extractionMode === 'scene-narration' && isNonEnglish
+      ? `Based on this video scene description, write ONE short, expressive spoken line / character dialogue (8 to 20 words) strictly in ${profile.englishName} (${profile.scriptName}) matching the mood and action. Never output English: ${trimmed}`
+      : `Adapt/translate this spoken line strictly into ${profile.englishName} (${profile.scriptName}). Never output English: ${trimmed}`;
+
+  const isValidDialectCandidate = (text: string): boolean => {
+    const clean = text.trim();
+    if (!clean) return false;
+    if (isNonEnglish && profile.requiredScriptPattern && !profile.requiredScriptPattern.test(clean)) {
+      return false;
+    }
+    return true;
+  };
 
   const resolvedGeminiKey = resolveServerApiKey(
     geminiKey,
@@ -168,7 +185,7 @@ async function adaptSpokenLineForDialect(params: {
         },
       });
       const candidate = (response.text ?? '').trim().replace(/^["'“”]+|["'“”]+$/g, '');
-      if (candidate) return candidate;
+      if (isValidDialectCandidate(candidate)) return candidate;
     } catch {
       // Fall through to secondary LLMs or Google Translate fallback
     }
@@ -191,7 +208,7 @@ async function adaptSpokenLineForDialect(params: {
         maxTokens: 180,
         temperature: 0.35,
       });
-      if (candidate) return candidate;
+      if (isValidDialectCandidate(candidate)) return candidate;
     } catch {
       // Fall through
     }
@@ -212,7 +229,7 @@ async function adaptSpokenLineForDialect(params: {
         maxTokens: 180,
         temperature: 0.35,
       });
-      if (candidate) return candidate;
+      if (isValidDialectCandidate(candidate)) return candidate;
     } catch {
       // Fall through
     }
@@ -233,7 +250,7 @@ async function adaptSpokenLineForDialect(params: {
         maxTokens: 180,
         temperature: 0.35,
       });
-      if (candidate) return candidate;
+      if (isValidDialectCandidate(candidate)) return candidate;
     } catch {
       // Fall through
     }
@@ -255,11 +272,22 @@ async function adaptSpokenLineForDialect(params: {
           .map((row) => (Array.isArray(row) && typeof row[0] === 'string' ? row[0] : ''))
           .join('')
           .trim();
-        if (segments) return segments;
+        if (segments) {
+          if (!isNonEnglish || !profile.requiredScriptPattern || profile.requiredScriptPattern.test(segments)) {
+            return segments;
+          }
+        }
       }
     }
   } catch {
-    // Retain original text if offline
+    // Fall through to strict localized non-English dialogue fallback below
+  }
+
+  // Strictly disable English narrator fallback when any non-English language is selected
+  if (isNonEnglish) {
+    if (profile.requiredScriptPattern && !profile.requiredScriptPattern.test(trimmed)) {
+      return getLocalizedFallbackSpeech(profile.id);
+    }
   }
 
   return trimmed;
@@ -2058,23 +2086,28 @@ async function startServer() {
         return;
       }
 
-      const extracted = extractSpokenScript(rawCheck.sanitized, explicitCheck.sanitized);
+      const effectiveLangId = (voiceLanguageId || languageCode || 'en').trim();
+      const profile = resolveVoiceDialectProfile(effectiveLangId);
+      const extracted = extractSpokenScript(
+        rawCheck.sanitized,
+        explicitCheck.sanitized,
+        effectiveLangId
+      );
       const rawScript = extracted.script.trim().replace(/\s+/g, ' ');
       if (!rawScript) {
         res.status(400).json({ error: 'Dialogue text is required to synthesize AI voice.' });
         return;
       }
 
-      const effectiveLangId = (voiceLanguageId || languageCode || 'en').trim();
-      const profile = resolveVoiceDialectProfile(effectiveLangId);
-
       // Adapt/translate dialogue/narration strictly into the user's selected language & dialect
       const adaptedText =
-        adaptToLanguage === false
+        adaptToLanguage === false &&
+        (profile.id === 'en' || !profile.requiredScriptPattern || profile.requiredScriptPattern.test(rawScript))
           ? rawScript
           : await adaptSpokenLineForDialect({
               script: rawScript,
               profile,
+              extractionMode: extracted.mode,
               geminiKey,
               groqKey,
               openRouterKey,
@@ -2149,13 +2182,18 @@ async function startServer() {
 
       const hasShahmukhiScript = /[\u0600-\u06FF]/.test(adaptedText);
       const hasGurmukhiScript = /[\u0A00-\u0A7F]/.test(adaptedText);
+      const nonEnglishSafeCandidates = profile.ttsLanguageCandidates.filter((c) => c !== 'en');
       const candidateLangs = Array.from(
         new Set(
-          hasShahmukhiScript && (profile.id === 'pa-PK' || profile.id === 'pa-FSD' || profile.id === 'skr' || profile.id === 'ur')
-            ? ['ur', 'pa', 'hi', 'en']
+          profile.id === 'en'
+            ? ['en']
+            : hasShahmukhiScript || profile.id === 'pa-PK' || profile.id === 'pa-FSD' || profile.id === 'skr' || profile.id === 'ur'
+            ? ['ur', 'pa', 'hi']
             : hasGurmukhiScript || profile.id === 'pa-IN'
-            ? ['pa', 'hi', 'ur', 'en']
-            : [...profile.ttsLanguageCandidates, 'ur', 'hi', 'en']
+            ? ['pa', 'hi', 'ur']
+            : profile.id === 'hi'
+            ? ['hi', 'ur']
+            : [...nonEnglishSafeCandidates, 'ur', 'hi']
         )
       );
 

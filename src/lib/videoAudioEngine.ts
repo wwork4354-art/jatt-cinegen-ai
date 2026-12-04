@@ -1,7 +1,15 @@
 import {
   extractSpokenScript,
+  getLocalizedFallbackSpeech,
+  isNonEnglishVoiceSelection,
   resolveVoiceDialectProfile,
 } from '../../shared/dialogueExtractor';
+import {
+  adaptDialogueClientSide,
+  needsDialectScriptAdaptation,
+  resolveClientAiKeys,
+  synthesizeGeminiClientTtsAudio,
+} from './clientDialogueAudio';
 import { audioBufferToWavBlob } from './payloadCompressor';
 
 export type AmbientSoundMood = 'cinematic' | 'calm' | 'upbeat' | 'rhyme' | 'cartoon';
@@ -64,9 +72,10 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
  */
 export function extractCleanNarrationText(
   rawPrompt: string,
-  explicitDialogue?: string
+  explicitDialogue?: string,
+  voiceLanguageId?: string
 ): string {
-  return extractSpokenScript(rawPrompt, explicitDialogue).script;
+  return extractSpokenScript(rawPrompt, explicitDialogue, voiceLanguageId).script;
 }
 
 export function hasExplicitSpeechIntent(
@@ -214,11 +223,44 @@ async function fetchTtsVoiceBuffer(params: {
     togetherKey,
   } = params;
 
-  const extracted = extractSpokenScript(rawPrompt, explicitDialogue);
-  if (!extracted.script.trim()) return { buffer: null };
-
   const profile = resolveVoiceDialectProfile(voiceLanguageId);
+  const isNonEnglish = isNonEnglishVoiceSelection(profile.id);
+  const extracted = extractSpokenScript(rawPrompt, explicitDialogue, profile.id);
+  const resolvedKeys = resolveClientAiKeys({
+    geminiKey,
+    groqKey,
+    openRouterKey,
+    togetherKey,
+  });
 
+  if (!extracted.script.trim() && !isNonEnglish) {
+    return { buffer: null };
+  }
+
+  let bestAdaptedText = extracted.script.trim();
+  let bestLangUsed = profile.id;
+
+  // 1. Pre-adapt spoken text client-side if non-English is active so Gemini/OpenRouter/Groq guarantee native Punjabi/Urdu/Hindi
+  if (isNonEnglish && needsDialectScriptAdaptation(bestAdaptedText, profile)) {
+    try {
+      const adapted = await adaptDialogueClientSide({
+        rawPrompt,
+        explicitDialogue,
+        voiceLanguageId: profile.id,
+        geminiKey: resolvedKeys.geminiKey || undefined,
+        openRouterKey: resolvedKeys.openRouterKey || undefined,
+        groqKey: resolvedKeys.groqKey || undefined,
+        togetherKey: resolvedKeys.togetherKey || undefined,
+      });
+      if (adapted.adaptedText.trim()) {
+        bestAdaptedText = adapted.adaptedText.trim();
+      }
+    } catch {
+      // Keep extracted script; server / localized fallback will still enforce non-English
+    }
+  }
+
+  // 2. Primary backend /api/tts-audio synthesis (using already-adapted native script when available)
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 14000);
@@ -227,50 +269,86 @@ async function fetchTtsVoiceBuffer(params: {
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
-        text: extracted.script.slice(0, 600),
-        rawPrompt: rawPrompt.slice(0, 1200),
-        explicitDialogue: explicitDialogue?.slice(0, 600) || undefined,
+        text: bestAdaptedText.slice(0, 600),
+        rawPrompt: isNonEnglish ? bestAdaptedText.slice(0, 600) : rawPrompt.slice(0, 1200),
+        explicitDialogue: (isNonEnglish ? bestAdaptedText : explicitDialogue)?.slice(0, 600) || undefined,
         voiceLanguageId: profile.id,
         languageCode: profile.gtxTranslateCode,
         adaptToLanguage: true,
-        geminiKey: geminiKey?.trim() || undefined,
-        groqKey: groqKey?.trim() || undefined,
-        openRouterKey: openRouterKey?.trim() || undefined,
-        togetherKey: togetherKey?.trim() || undefined,
+        geminiKey: resolvedKeys.geminiKey || undefined,
+        groqKey: resolvedKeys.groqKey || undefined,
+        openRouterKey: resolvedKeys.openRouterKey || undefined,
+        togetherKey: resolvedKeys.togetherKey || undefined,
       }),
     });
     window.clearTimeout(timer);
-    if (!res.ok) return { buffer: null, adaptedText: extracted.script };
-    const data = (await res.json()) as {
-      audioDataUrl?: string;
-      adaptedText?: string;
-      languageUsed?: string;
-    };
-    if (!data.audioDataUrl) {
-      return {
-        buffer: null,
-        adaptedText: data.adaptedText || extracted.script,
-        languageUsed: data.languageUsed,
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        audioDataUrl?: string;
+        adaptedText?: string;
+        languageUsed?: string;
       };
+      if (data.adaptedText && (!isNonEnglish || !needsDialectScriptAdaptation(data.adaptedText, profile))) {
+        bestAdaptedText = data.adaptedText;
+      }
+      if (data.languageUsed && (!isNonEnglish || data.languageUsed.toLowerCase() !== 'en')) {
+        bestLangUsed = data.languageUsed;
+      }
+
+      const returnedValidLang = !isNonEnglish || (data.languageUsed || '').toLowerCase() !== 'en';
+      if (data.audioDataUrl && returnedValidLang) {
+        const audioRes = await fetch(data.audioDataUrl);
+        if (audioRes.ok) {
+          const raw = await audioRes.arrayBuffer();
+          const decoded = await decodeCtx.decodeAudioData(raw);
+          return {
+            buffer: decoded,
+            adaptedText: bestAdaptedText,
+            languageUsed: bestLangUsed,
+          };
+        }
+      }
     }
-    const audioRes = await fetch(data.audioDataUrl);
-    if (!audioRes.ok) {
-      return {
-        buffer: null,
-        adaptedText: data.adaptedText || extracted.script,
-        languageUsed: data.languageUsed,
-      };
-    }
-    const raw = await audioRes.arrayBuffer();
-    const decoded = await decodeCtx.decodeAudioData(raw);
-    return {
-      buffer: decoded,
-      adaptedText: data.adaptedText || extracted.script,
-      languageUsed: data.languageUsed || profile.id,
-    };
   } catch {
-    return { buffer: null, adaptedText: extracted.script };
+    // Fall through to client-side Gemini Audio API synthesis
   }
+
+  // Ensure non-English narration text is NEVER left as raw English prompt text
+  if (isNonEnglish && needsDialectScriptAdaptation(bestAdaptedText, profile)) {
+    bestAdaptedText = getLocalizedFallbackSpeech(profile.id);
+  }
+
+  // 3. Direct Client-side Gemini Audio API (`gemini-3.8-flash-lite-tts`) fallback (works on static Vercel deploys without backend)
+  if (resolvedKeys.geminiKey && bestAdaptedText) {
+    try {
+      const geminiAudioUrl = await synthesizeGeminiClientTtsAudio({
+        text: bestAdaptedText,
+        voiceLanguageId: profile.id,
+        geminiKey: resolvedKeys.geminiKey,
+      });
+      if (geminiAudioUrl) {
+        const audioRes = await fetch(geminiAudioUrl);
+        if (audioRes.ok) {
+          const raw = await audioRes.arrayBuffer();
+          const decoded = await decodeCtx.decodeAudioData(raw);
+          return {
+            buffer: decoded,
+            adaptedText: bestAdaptedText,
+            languageUsed: profile.id,
+          };
+        }
+      }
+    } catch {
+      // Fall through gracefully with adapted native text intact
+    }
+  }
+
+  return {
+    buffer: null,
+    adaptedText: bestAdaptedText,
+    languageUsed: bestLangUsed,
+  };
 }
 
 /**
@@ -311,7 +389,8 @@ export async function generateUnifiedVideoSoundtrack(params: {
   } = params;
 
   const effectiveLangId = (voiceLanguageId || voiceLanguageCode || 'en').trim();
-  const extracted = extractSpokenScript(prompt, voiceoverScript);
+  const profile = resolveVoiceDialectProfile(effectiveLangId);
+  const extracted = extractSpokenScript(prompt, voiceoverScript, profile.id);
   let narrationText = extracted.script;
   let languageUsed = effectiveLangId;
   const mood = inferSoundMood(prompt, style, videoType);
@@ -333,9 +412,10 @@ export async function generateUnifiedVideoSoundtrack(params: {
       }
     }
 
-    // Generate AI voiceover automatically whenever user enabled voiceover, gave dialogue/quotes, or has no custom BGM
+    // Always generate adapted dialogue/TTS whenever speech is requested, non-English dialect is active, or no custom BGM was supplied
     const shouldFetchTts =
       voiceoverEnabled ||
+      isNonEnglishVoiceSelection(profile.id) ||
       Boolean(voiceoverScript && voiceoverScript.trim()) ||
       extracted.mode === 'quoted-dialogue' ||
       !musicBuffer;
@@ -358,6 +438,17 @@ export async function generateUnifiedVideoSoundtrack(params: {
       if (ttsResult.languageUsed) {
         languageUsed = ttsResult.languageUsed;
       }
+    } else if (isNonEnglishVoiceSelection(profile.id) && needsDialectScriptAdaptation(narrationText, profile)) {
+      const adapted = await adaptDialogueClientSide({
+        rawPrompt: prompt,
+        explicitDialogue: voiceoverScript,
+        voiceLanguageId: profile.id,
+        geminiKey,
+        openRouterKey,
+        groqKey,
+        togetherKey,
+      });
+      narrationText = adapted.adaptedText;
     }
   } finally {
     decodeCtx.close().catch(() => {});
@@ -590,9 +681,9 @@ export async function muxVideoWithAudioToMp4(params: {
 
   let audioWavBlob = existingAudioWavBlob;
   let hasSpokenTrack = Boolean(precomputedHasSpokenTrack);
-  let narrationText =
-    precomputedNarrationText || extractCleanNarrationText(prompt, voiceoverScript);
   let languageUsed = (voiceLanguageId || voiceLanguageCode || 'en').trim();
+  let narrationText =
+    precomputedNarrationText || extractCleanNarrationText(prompt, voiceoverScript, languageUsed);
 
   if (!audioWavBlob) {
     const soundtrack = await generateUnifiedVideoSoundtrack({

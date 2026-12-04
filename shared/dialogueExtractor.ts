@@ -94,6 +94,79 @@ export function extractQuotedDialogueLines(rawPrompt: string): string[] {
   return deduped;
 }
 
+export function getLocalizedFallbackSpeech(langIdOrCode?: string): string {
+  const raw = (langIdOrCode || 'en').trim().toLowerCase();
+  if (raw === 'pa-fsd') {
+    return 'اوئے ہوئے استاد! کی گل اے، چس آ گئی اے اج تاں!';
+  }
+  if (raw === 'pa-pk' || raw === 'pa-arab-pk') {
+    return 'کی حال اے بھراوا، اج دا منظر بڑا سوہنا اے۔';
+  }
+  if (raw === 'ur' || raw === 'ur-pk' || raw === 'ur-in') {
+    return 'السلام علیکم، دیکھیں یہ خوبصورت منظر کیسے زندہ ہوتا ہے۔';
+  }
+  if (raw === 'skr' || raw === 'skr-pk') {
+    return 'کی حال ہِے سئیں، اے سوہنا منظر ݙیکھو۔';
+  }
+  if (raw === 'pa-in' || raw === 'pa' || raw === 'pa-guru-in') {
+    return 'ਸਤ ਸ੍ਰੀ ਅਕਾਲ ਜੀ, ਦੇਖੋ ਇਹ ਖੂਬਸੂਰਤ ਦ੍ਰਿਸ਼ ਕਿਵੇਂ ਸਜਦਾ ਹੈ।';
+  }
+  if (raw === 'hi' || raw === 'hi-in') {
+    return 'नमस्ते, देखिए यह शानदार दृश्य कैसे जीवंत होता है।';
+  }
+  if (raw === 'ps' || raw === 'ps-af' || raw === 'ps-pk') {
+    return 'سلامونه، وګورئ دا ښکلی منظر څنګه ژوندی کېږي.';
+  }
+  if (raw === 'bal' || raw === 'bal-pk') {
+    return 'سلام، بچار ات اے وشیں منظر چوں زندگ بیت۔';
+  }
+  if (raw === 'bn' || raw === 'bn-bd' || raw === 'bn-in') {
+    return 'নমস্কার, দেখুন এই সুন্দর দৃশ্যটি কীভাবে জীবন্ত হয়ে ওঠে।';
+  }
+  if (raw === 'sd' || raw === 'sd-pk') {
+    return 'اسلام عليڪم، ڏسو هي سهڻو منظر ڪيئن جيئرو ٿئي ٿو.';
+  }
+  if (raw === 'ar' || raw.startsWith('ar-')) {
+    return 'أهلاً بكم، شاهدوا هذا المشهد الجميل.';
+  }
+  if (raw === 'fa' || raw.startsWith('fa-')) {
+    return 'سلام، ببینید این صحنه زیبا چگونه جان می‌گیرد.';
+  }
+  if (raw === 'ta' || raw.startsWith('ta-')) {
+    return 'வணக்கம், இந்த அழகான காட்சியைப் பாருங்கள்.';
+  }
+  if (raw === 'te' || raw.startsWith('te-')) {
+    return 'నమస్కారం, ఈ అందమైన దృశ్యాన్ని చూడండి.';
+  }
+  if (raw === 'mr' || raw.startsWith('mr-')) {
+    return 'नमस्कार, पहा हे सुंदर दृश्य कसे जिवंत होते.';
+  }
+  if (raw === 'ru' || raw.startsWith('ru-')) {
+    return 'Посмотрите, как оживает эта красивая сцена.';
+  }
+  if (raw === 'zh' || raw.startsWith('zh-')) {
+    return '请欣赏这一生动绚丽的画面。';
+  }
+  return 'A cinematic scene unfolds.';
+}
+
+export function isNonEnglishVoiceSelection(langIdOrCode?: string): boolean {
+  const raw = (langIdOrCode || 'en').trim().toLowerCase();
+  return Boolean(raw && raw !== 'en' && !raw.startsWith('en-'));
+}
+
+export function isBlockedEnglishVoiceNameOrLang(voiceLang?: string, voiceName?: string): boolean {
+  const langLower = (voiceLang || '').trim().toLowerCase();
+  const nameLower = (voiceName || '').trim().toLowerCase();
+  if (langLower === 'en' || langLower.startsWith('en-') || langLower.startsWith('en_')) {
+    return true;
+  }
+  if (/\b(english|united states|united kingdom|british|american|australian|us english|uk english)\b/i.test(nameLower)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Extracts spoken script with strict priority:
  * 1. Dedicated Voiceover / Dialogue box text (`explicitDialogue`)
@@ -103,7 +176,8 @@ export function extractQuotedDialogueLines(rawPrompt: string): string[] {
  */
 export function extractSpokenScript(
   rawPrompt: string,
-  explicitDialogue?: string
+  explicitDialogue?: string,
+  voiceLanguageId?: string
 ): ExtractedSpokenScript {
   const dedicated = (explicitDialogue || '').trim();
   if (dedicated) {
@@ -118,7 +192,7 @@ export function extractSpokenScript(
   const promptText = (rawPrompt || '').trim();
   if (!promptText) {
     return {
-      script: 'A cinematic scene unfolds.',
+      script: getLocalizedFallbackSpeech(voiceLanguageId),
       mode: 'scene-narration',
       quotedLines: [],
     };
@@ -127,7 +201,7 @@ export function extractSpokenScript(
   const quotedLines = extractQuotedDialogueLines(promptText);
   if (quotedLines.length > 0) {
     const joined = quotedLines
-      .map((line) => (/[.!?؟۔!]$/.test(line) ? line : `${line}.`))
+      .map((line) => (/[.!?؟۔!।]$/.test(line) ? line : `${line}.`))
       .join(' ')
       .trim();
     return {
@@ -152,7 +226,9 @@ export function extractSpokenScript(
   const withoutDirectorLead = promptText.replace(LEADING_DIRECTOR_COMMAND_REGEX, '').trim();
   let narration = stripVisualEngineeringBoilerplate(withoutDirectorLead || promptText);
   if (!narration) {
-    narration = stripVisualEngineeringBoilerplate(promptText) || promptText;
+    narration = isNonEnglishVoiceSelection(voiceLanguageId)
+      ? getLocalizedFallbackSpeech(voiceLanguageId)
+      : stripVisualEngineeringBoilerplate(promptText) || promptText;
   }
   if (narration.length > 180) {
     const sliced = narration.slice(0, 180);
@@ -189,7 +265,7 @@ export const VOICE_DIALECT_PROFILES: Record<string, VoiceDialectProfile> = {
     scriptName: 'Pakistani Urdu in Arabic/Urdu Nastaliq script (اردو رسم الخط)',
     speechCode: 'ur-PK',
     gtxTranslateCode: 'ur',
-    ttsLanguageCandidates: ['ur', 'hi', 'en'],
+    ttsLanguageCandidates: ['ur', 'hi'],
     requiredScriptPattern: /[\u0600-\u06FF]/,
     preferNativeAdaptationPrompt: true,
     dialectAdaptationRule:
@@ -358,7 +434,7 @@ export const VOICE_DIALECT_PROFILES: Record<string, VoiceDialectProfile> = {
     scriptName: 'Cyrillic Russian script',
     speechCode: 'ru-RU',
     gtxTranslateCode: 'ru',
-    ttsLanguageCandidates: ['ru', 'en'],
+    ttsLanguageCandidates: ['ru'],
     requiredScriptPattern: /[\u0400-\u04FF]/,
     preferNativeAdaptationPrompt: true,
     dialectAdaptationRule:
@@ -373,7 +449,7 @@ export const VOICE_DIALECT_PROFILES: Record<string, VoiceDialectProfile> = {
     scriptName: 'Simplified Chinese characters',
     speechCode: 'zh-CN',
     gtxTranslateCode: 'zh-CN',
-    ttsLanguageCandidates: ['zh-CN', 'en'],
+    ttsLanguageCandidates: ['zh-CN'],
     requiredScriptPattern: /[\u4E00-\u9FFF]/,
     preferNativeAdaptationPrompt: true,
     dialectAdaptationRule:
@@ -448,7 +524,7 @@ export const VOICE_DIALECT_PROFILES: Record<string, VoiceDialectProfile> = {
     scriptName: 'Devanagari Sanskrit script',
     speechCode: 'sa-IN',
     gtxTranslateCode: 'hi',
-    ttsLanguageCandidates: ['hi', 'en'],
+    ttsLanguageCandidates: ['hi'],
     requiredScriptPattern: /[\u0900-\u097F]/,
     preferNativeAdaptationPrompt: true,
     dialectAdaptationRule:

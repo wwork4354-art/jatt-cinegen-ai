@@ -1,3 +1,9 @@
+import { isNonEnglishVoiceSelection } from '../../shared/dialogueExtractor';
+import {
+  findStrictSouthAsianSpeechVoice,
+  resolveClientAiKeys,
+  synthesizeGeminiClientTtsAudio,
+} from './clientDialogueAudio';
 import { getVoiceLanguageById, type VoiceLanguageOption } from './voiceLanguages';
 
 export type VoicePromptPhraseKey =
@@ -186,15 +192,14 @@ export function stopVoiceReadback(): void {
   }
 }
 
-function findMatchingBrowserVoice(voiceLang: VoiceLanguageOption): SpeechSynthesisVoice | null {
+function findMatchingBrowserVoice(
+  voiceLang: VoiceLanguageOption,
+  text?: string
+): SpeechSynthesisVoice | null {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   try {
     const voices = window.speechSynthesis.getVoices();
-    if (!voices || voices.length === 0) return null;
-    const prefix = voiceLang.translateHintCode.split('-')[0].toLowerCase();
-    const exact = voices.find((v) => v.lang.toLowerCase() === voiceLang.speechCode.toLowerCase());
-    if (exact) return exact;
-    return voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) ?? null;
+    return findStrictSouthAsianSpeechVoice(voices, voiceLang.id, text);
   } catch {
     return null;
   }
@@ -202,9 +207,9 @@ function findMatchingBrowserVoice(voiceLang: VoiceLanguageOption): SpeechSynthes
 
 /**
  * Speaks a confirmation/status message aloud in the user's selected language.
- * Uses native SpeechSynthesis when available for the target language, or seamlessly
- * fetches zero-key multilingual MP3 speech via /api/tts-audio so Urdu, Punjabi, Sindhi,
- * Tamil, Telugu, etc. are always spoken clearly aloud for non-readers.
+ * Strictly blocks en-US/en-GB voices for non-English languages and uses
+ * native South Asian browser voices (ur-PK, pa-IN, hi-IN), /api/tts-audio,
+ * or client-side Gemini Audio API (`gemini-3.8-flash-lite-tts`).
  */
 export async function speakVoiceConfirmation(
   voiceLanguageId: string,
@@ -222,12 +227,12 @@ export async function speakVoiceConfirmation(
 
   if (!text) return;
 
-  const browserVoice = findMatchingBrowserVoice(voiceLang);
+  const browserVoice = findMatchingBrowserVoice(voiceLang, text);
   if (browserVoice && 'speechSynthesis' in window) {
     try {
       const utter = new SpeechSynthesisUtterance(text);
       utter.voice = browserVoice;
-      utter.lang = browserVoice.lang || voiceLang.speechCode;
+      utter.lang = browserVoice.lang;
       utter.rate = 0.98;
       window.speechSynthesis.speak(utter);
       return;
@@ -236,7 +241,19 @@ export async function speakVoiceConfirmation(
     }
   }
 
+  const playUrl = async (audioUrl: string): Promise<boolean> => {
+    if (token !== speakGenerationToken) return true;
+    const audio = new Audio(audioUrl);
+    activeAudioEl = audio;
+    audio.onended = () => {
+      if (activeAudioEl === audio) activeAudioEl = null;
+    };
+    await audio.play().catch(() => {});
+    return true;
+  };
+
   try {
+    const keys = resolveClientAiKeys();
     const hasShahmukhiScript = /[\u0600-\u06FF]/.test(text);
     const resolvedTtsLang =
       (voiceLang.id === 'pa-PK' || voiceLang.id === 'pa-FSD' || hasShahmukhiScript) &&
@@ -251,26 +268,41 @@ export async function speakVoiceConfirmation(
         voiceLanguageId: voiceLang.id,
         languageCode: resolvedTtsLang,
         adaptToLanguage: typeof phraseOrText !== 'string',
+        geminiKey: keys.geminiKey || undefined,
+        openRouterKey: keys.openRouterKey || undefined,
+        groqKey: keys.groqKey || undefined,
+        togetherKey: keys.togetherKey || undefined,
       }),
     });
     if (token !== speakGenerationToken) return;
     if (res.ok) {
-      const payload = (await res.json()) as { audioDataUrl?: string };
-      if (payload.audioDataUrl && token === speakGenerationToken) {
-        const audio = new Audio(payload.audioDataUrl);
-        activeAudioEl = audio;
-        audio.onended = () => {
-          if (activeAudioEl === audio) activeAudioEl = null;
-        };
-        await audio.play().catch(() => {});
+      const payload = (await res.json()) as {
+        audioDataUrl?: string;
+        languageUsed?: string;
+      };
+      const langOk =
+        !isNonEnglishVoiceSelection(voiceLang.id) ||
+        (payload.languageUsed || '').toLowerCase() !== 'en';
+      if (payload.audioDataUrl && langOk) {
+        await playUrl(payload.audioDataUrl);
         return;
       }
     }
   } catch {
-    // Fall back to generic browser speechSynthesis
+    // Fall back to direct client Gemini Audio API
   }
 
-  if (token === speakGenerationToken && 'speechSynthesis' in window) {
+  const geminiAudioUrl = await synthesizeGeminiClientTtsAudio({
+    text: text.slice(0, 260),
+    voiceLanguageId: voiceLang.id,
+  });
+  if (geminiAudioUrl && token === speakGenerationToken) {
+    await playUrl(geminiAudioUrl);
+    return;
+  }
+
+  // Only allow Web Speech without an explicit voice match when English itself is selected
+  if (!isNonEnglishVoiceSelection(voiceLang.id) && token === speakGenerationToken && 'speechSynthesis' in window) {
     try {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = voiceLang.speechCode;
