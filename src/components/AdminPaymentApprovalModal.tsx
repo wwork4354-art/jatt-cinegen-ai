@@ -19,10 +19,17 @@ import {
 } from 'lucide-react';
 import { isSafeMediaDataUrl, maskApiKey } from '../../shared/securityShield';
 import {
+  PROMO_WINDOW_MINUTES,
   normalizeVoucherCode,
   type ActivationVoucherRecord,
   type PaymentRequestRecord,
 } from '../../shared/subscriptionTypes';
+import {
+  createLocalCustomVoucher,
+  generateTimeLockedProCode,
+  loadLocalAdminVouchers,
+  saveLocalAdminVoucher,
+} from '../../shared/timeLockedPromo';
 import type { EngineVaultKeys } from '../types/studio';
 
 export type AdminPanelTab = 'payments' | 'api-keys';
@@ -165,18 +172,51 @@ export function AdminPaymentApprovalModal({
   const [isSavingKeys, setIsSavingKeys] = useState(false);
   const [keysSavedNotice, setKeysSavedNotice] = useState<string | null>(null);
 
+  const [latestGeneratedExpiresAt, setLatestGeneratedExpiresAt] = useState<number | null>(null);
+  const [countdownNow, setCountdownNow] = useState<number>(() => Date.now());
+
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
       setKeysSavedNotice(null);
       setErrorMsg(null);
       setLatestGeneratedVoucher(null);
+      setLatestGeneratedExpiresAt(null);
       setCustomCodeInput('');
     }
   }, [isOpen, initialTab]);
 
+  useEffect(() => {
+    if (!isOpen || !latestGeneratedExpiresAt) return;
+    const timer = window.setInterval(() => {
+      setCountdownNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, latestGeneratedExpiresAt]);
+
   const loadAdminData = useCallback(async () => {
-    if (!adminToken) return;
+    const mergeWithLocalVouchers = (serverVouchers: ActivationVoucherRecord[]) => {
+      const localVouchers: ActivationVoucherRecord[] = loadLocalAdminVouchers().map((lv) => ({
+        code: lv.code,
+        durationDays: 30,
+        amountPkr: 300,
+        createdAt: lv.createdAt,
+        redeemedAt: lv.redeemedAt,
+        redeemedByClientId: null,
+        status: lv.status,
+        note: lv.note,
+      }));
+      const seen = new Set(serverVouchers.map((v) => v.code));
+      return [...serverVouchers, ...localVouchers.filter((lv) => !seen.has(lv.code))];
+    };
+
+    if (!adminToken) {
+      setVouchers(mergeWithLocalVouchers([]));
+      setDraftKeys(engineKeys);
+      setDraftBackendUrl(customBackendUrl);
+      return;
+    }
+
     setIsLoading(true);
     setErrorMsg(null);
     try {
@@ -189,19 +229,28 @@ export function AdminPaymentApprovalModal({
         }),
       ]);
 
-      const payData = (await payRes.json()) as {
-        payments?: PaymentRequestRecord[];
-        vouchers?: ActivationVoucherRecord[];
-        error?: string;
-      };
-      if (!payRes.ok) {
-        setErrorMsg(payData.error || 'Could not load payment requests.');
+      const payContentType = payRes.headers.get('content-type') || '';
+      if (payRes.status !== 404 && payContentType.includes('application/json')) {
+        const payData = (await payRes.json()) as {
+          payments?: PaymentRequestRecord[];
+          vouchers?: ActivationVoucherRecord[];
+          error?: string;
+        };
+        if (!payRes.ok) {
+          setErrorMsg(payData.error || 'Could not load payment requests.');
+          setVouchers(mergeWithLocalVouchers([]));
+        } else {
+          setPayments(Array.isArray(payData.payments) ? payData.payments : []);
+          setVouchers(
+            mergeWithLocalVouchers(Array.isArray(payData.vouchers) ? payData.vouchers : [])
+          );
+        }
       } else {
-        setPayments(Array.isArray(payData.payments) ? payData.payments : []);
-        setVouchers(Array.isArray(payData.vouchers) ? payData.vouchers : []);
+        setVouchers(mergeWithLocalVouchers([]));
       }
 
-      if (keysRes.ok) {
+      const keysContentType = keysRes.headers.get('content-type') || '';
+      if (keysRes.ok && keysContentType.includes('application/json')) {
         const keysData = (await keysRes.json()) as {
           keys?: Partial<EngineVaultKeys>;
           customBackendUrl?: string;
@@ -226,7 +275,7 @@ export function AdminPaymentApprovalModal({
         setDraftBackendUrl(customBackendUrl);
       }
     } catch {
-      setErrorMsg('Failed to reach Admin server.');
+      setVouchers(mergeWithLocalVouchers([]));
       setDraftKeys(engineKeys);
       setDraftBackendUrl(customBackendUrl);
     } finally {
@@ -235,13 +284,10 @@ export function AdminPaymentApprovalModal({
   }, [adminToken, engineKeys, customBackendUrl]);
 
   useEffect(() => {
-    if (isOpen && adminToken) {
+    if (isOpen) {
       void loadAdminData();
-    } else if (isOpen) {
-      setDraftKeys(engineKeys);
-      setDraftBackendUrl(customBackendUrl);
     }
-  }, [isOpen, adminToken, loadAdminData, engineKeys, customBackendUrl]);
+  }, [isOpen, loadAdminData]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -282,10 +328,10 @@ export function AdminPaymentApprovalModal({
     [draftKeys]
   );
 
-  if (!isOpen || !adminToken) return null;
+  if (!isOpen) return null;
 
   const handleApprove = async (paymentId: string) => {
-    if (busyPaymentId) return;
+    if (busyPaymentId || !adminToken) return;
     setBusyPaymentId(paymentId);
     setErrorMsg(null);
     try {
@@ -346,36 +392,113 @@ export function AdminPaymentApprovalModal({
     setIsGeneratingVoucher(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/admin/vouchers/generate', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          note: voucherNote.trim() || undefined,
-          customCode: useCustomCode ? cleanCustom : undefined,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        voucher?: ActivationVoucherRecord;
-        error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        setErrorMsg(data.error || 'Could not generate 30-day user code.');
+      const noteText = voucherNote.trim() || undefined;
+
+      if (!useCustomCode) {
+        // Generate cryptographically signed timestamped code (15-minute validity, unlocks 30-Day Pro)
+        const signed = generateTimeLockedProCode(Date.now());
+        saveLocalAdminVoucher({
+          code: signed.code,
+          createdAt: signed.issuedAtMs,
+          expiresAtMs: signed.expiresAtMs,
+          status: 'active',
+          redeemedAt: null,
+          note: noteText || `${PROMO_WINDOW_MINUTES}-min time-locked 30-Day Pro`,
+        });
+
+        const localVoucherObj: ActivationVoucherRecord = {
+          code: signed.code,
+          durationDays: 30,
+          amountPkr: 300,
+          createdAt: signed.issuedAtMs,
+          redeemedAt: null,
+          redeemedByClientId: null,
+          status: 'active',
+          note: noteText,
+        };
+        setLatestGeneratedVoucher(localVoucherObj);
+        setLatestGeneratedExpiresAt(signed.expiresAtMs);
+        setCountdownNow(Date.now());
+
+        if (adminToken) {
+          try {
+            await fetch('/api/admin/vouchers/generate', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${adminToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                note: noteText,
+                customCode: signed.code,
+              }),
+            });
+          } catch {
+            // Standalone client-side mode still works with zero database
+          }
+        }
+
+        setVoucherNote('');
+        await loadAdminData();
         return;
       }
-      if (data.voucher) {
-        setLatestGeneratedVoucher(data.voucher);
+
+      // Custom code creation: backend if available, otherwise local client storage
+      if (adminToken) {
+        try {
+          const res = await fetch('/api/admin/vouchers/generate', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${adminToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              note: noteText,
+              customCode: cleanCustom,
+            }),
+          });
+          if (res.status !== 404 && (res.headers.get('content-type') || '').includes('application/json')) {
+            const data = (await res.json()) as {
+              ok?: boolean;
+              voucher?: ActivationVoucherRecord;
+              error?: string;
+            };
+            if (!res.ok || !data.ok) {
+              setErrorMsg(data.error || 'Could not generate 30-day user code.');
+              return;
+            }
+            if (data.voucher) {
+              setLatestGeneratedVoucher(data.voucher);
+              setLatestGeneratedExpiresAt(null);
+            }
+            setCustomCodeInput('');
+            setVoucherNote('');
+            await loadAdminData();
+            return;
+          }
+        } catch {
+          // Fall through to standalone local custom voucher
+        }
       }
-      if (useCustomCode) {
-        setCustomCodeInput('');
-      }
+
+      const localEntry = createLocalCustomVoucher(cleanCustom, noteText);
+      setLatestGeneratedVoucher({
+        code: localEntry.code,
+        durationDays: 30,
+        amountPkr: 300,
+        createdAt: localEntry.createdAt,
+        redeemedAt: null,
+        redeemedByClientId: null,
+        status: 'active',
+        note: localEntry.note,
+      });
+      setLatestGeneratedExpiresAt(localEntry.expiresAtMs);
+      setCountdownNow(Date.now());
+      setCustomCodeInput('');
       setVoucherNote('');
       await loadAdminData();
     } catch {
-      setErrorMsg('Network error generating 30-day user code.');
+      setErrorMsg('Could not generate 30-day user code.');
     } finally {
       setIsGeneratingVoucher(false);
     }
@@ -411,31 +534,38 @@ export function AdminPaymentApprovalModal({
       openRouterKey: (draftKeys.openRouterKey || '').trim(),
     };
     const cleanUrl = draftBackendUrl.trim();
+    const activeCount = ADMIN_KEY_FIELDS.filter((f) => Boolean((normalized[f.key] || '').trim())).length;
 
     try {
-      const res = await fetch('/api/admin/engine-keys', {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          keys: normalized,
-          customBackendUrl: cleanUrl,
-        }),
-      });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        setErrorMsg(data.error || 'Could not save global API keys on server.');
-        return;
+      if (adminToken) {
+        try {
+          const res = await fetch('/api/admin/engine-keys', {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${adminToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              keys: normalized,
+              customBackendUrl: cleanUrl,
+            }),
+          });
+          if (res.status !== 404 && (res.headers.get('content-type') || '').includes('application/json')) {
+            const data = (await res.json()) as { ok?: boolean; error?: string };
+            if (!res.ok || !data.ok) {
+              setErrorMsg(data.error || 'Could not save global API keys on server.');
+              return;
+            }
+          }
+        } catch {
+          // Standalone browser save continues below
+        }
       }
 
       onSaveGlobalKeys(normalized, cleanUrl);
       setKeysSavedNotice(
-        `Saved ${ADMIN_KEY_FIELDS.filter((f) => Boolean((normalized[f.key] || '').trim())).length}/11 API keys globally. They are active silently for all users.`
+        `Saved ${activeCount}/11 API keys. They are active silently for generation.`
       );
-    } catch {
-      setErrorMsg('Network error saving global API keys.');
     } finally {
       setIsSavingKeys(false);
     }
@@ -552,12 +682,12 @@ export function AdminPaymentApprovalModal({
 
         {activeTab === 'payments' ? (
           <div className="space-y-5">
-            {/* Section 1: Admin Code Generator (One-Time Device-Locked Codes) */}
+            {/* Section 1: Admin Code Generator (Cryptographically Signed · 15-Minute Expiry · 30-Day Pro) */}
             <div className="rounded-xl border border-white/10 bg-[#07090E] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-white">
                   <Ticket className="h-4 w-4 text-cyan-400" />
-                  <span>Admin Code Generator (Single-Use · Device-Locked)</span>
+                  <span>Admin Code Generator (Signed · {PROMO_WINDOW_MINUTES}-Min Window · Unlocks 30-Day Pro)</span>
                 </div>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {vouchers.filter((v) => v.status === 'active').length} unused
@@ -580,7 +710,7 @@ export function AdminPaymentApprovalModal({
                   className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors shrink-0 disabled:opacity-50"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>{isGeneratingVoucher ? 'Generating...' : 'Generate New User Code'}</span>
+                  <span>{isGeneratingVoucher ? 'Generating...' : 'Generate 30-Day User Code'}</span>
                 </button>
               </div>
 
@@ -590,7 +720,7 @@ export function AdminPaymentApprovalModal({
                   value={customCodeInput}
                   onChange={(e) => setCustomCodeInput(normalizeVoucherCode(e.target.value))}
                   placeholder="Optional custom code (e.g., ALI-30D)"
-                  maxLength={24}
+                  maxLength={36}
                   className="min-h-[40px] flex-1 rounded-xl border border-amber-400/25 bg-[#0D1118] px-3 py-2 text-xs font-mono uppercase tracking-wider text-white placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                 />
                 <button
@@ -607,8 +737,20 @@ export function AdminPaymentApprovalModal({
               {latestGeneratedVoucher && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/45 bg-emerald-500/10 px-3.5 py-2.5">
                   <div className="space-y-0.5">
-                    <div className="text-[11px] font-semibold text-emerald-300">
-                      New 30-Day Pro Code Ready (One-Time Use)
+                    <div className="text-[11px] font-semibold text-emerald-300 tabular-nums">
+                      {latestGeneratedExpiresAt
+                        ? (() => {
+                            const remSec = Math.max(
+                              0,
+                              Math.ceil((latestGeneratedExpiresAt - countdownNow) / 1000)
+                            );
+                            const mins = Math.floor(remSec / 60);
+                            const secs = remSec % 60;
+                            return remSec > 0
+                              ? `Signed 30-Day Pro Code · Valid for ${mins}m ${String(secs).padStart(2, '0')}s`
+                              : 'Code Expired (15-min window ended) — Generate a fresh code';
+                          })()
+                        : 'New 30-Day Pro Code Ready (Single-Use)'}
                     </div>
                     <div className="font-mono text-sm font-extrabold tracking-wider text-white tabular-nums">
                       {latestGeneratedVoucher.code}

@@ -7,6 +7,7 @@ import {
 } from '../shared/securityShield.ts';
 import {
   CODE_ALREADY_USED_MESSAGE,
+  CODE_EXPIRED_MESSAGE,
   CODE_LOCKED_OTHER_DEVICE_MESSAGE,
   DAILY_FREE_CREDITS,
   DAILY_LIMIT_REACHED_MESSAGE,
@@ -27,6 +28,7 @@ import {
   type PaymentRequestRecord,
   type SubscriptionPlanStatus,
 } from '../shared/subscriptionTypes.ts';
+import { verifyTimeLockedProCode } from '../shared/timeLockedPromo.ts';
 
 export interface ServerClientSubscription {
   clientId: string;
@@ -1110,10 +1112,10 @@ export function createAdminVoucher(
   const trimmedCustom = (customCodeRaw || '').trim();
   if (trimmedCustom) {
     const cleanCustom = normalizeVoucherCode(trimmedCustom);
-    if (cleanCustom.length < 4 || cleanCustom.length > 24 || !/[A-Z0-9]/.test(cleanCustom)) {
+    if (cleanCustom.length < 4 || cleanCustom.length > 36 || !/[A-Z0-9]/.test(cleanCustom)) {
       return {
         ok: false,
-        error: 'Custom code must be 4–24 characters using letters, numbers, or hyphens (e.g., ALI-30D).',
+        error: 'Custom code must be 4–36 characters using letters, numbers, or hyphens (e.g., ALI-30D).',
       };
     }
     if (store.vouchers.some((v) => v.code === cleanCustom)) {
@@ -1297,6 +1299,7 @@ export interface RedeemVoucherResult {
   subscription?: ServerClientSubscription;
   proActivationToken?: string;
   alreadyUsed?: boolean;
+  expired?: boolean;
   alreadyLockedSameDevice?: boolean;
   lockedToOtherDevice?: boolean;
   error?: string;
@@ -1320,6 +1323,15 @@ export function redeemVoucherCode(
     return { ok: false, error: 'Missing persistent device session identifier.' };
   }
 
+  const timeLockedCheck = verifyTimeLockedProCode(code, Date.now());
+  if (timeLockedCheck.isTimeLockedFormat && !timeLockedCheck.valid) {
+    return {
+      ok: false,
+      expired: Boolean(timeLockedCheck.expired),
+      error: timeLockedCheck.error || CODE_EXPIRED_MESSAGE,
+    };
+  }
+
   const cleanDeviceFp = sanitizeDeviceFingerprint(deviceFingerprintRaw || '') || deviceFingerprint;
   const serverCombinedLockId = buildCombinedDeviceLockId(cleanDeviceFp, clientId);
   const clientProvidedLock =
@@ -1328,9 +1340,25 @@ export function redeemVoucherCode(
       : serverCombinedLockId;
 
   const store = ensureStoreLoaded();
-  const voucher = store.vouchers.find((v) => v.code === code);
+  let voucher = store.vouchers.find((v) => v.code === code);
   if (!voucher) {
-    return { ok: false, error: 'Invalid activation voucher code.' };
+    if (timeLockedCheck.isTimeLockedFormat && timeLockedCheck.valid) {
+      voucher = {
+        code,
+        durationDays: PRO_DURATION_DAYS,
+        amountPkr: PRO_PRICE_PKR,
+        createdAt: timeLockedCheck.issuedAtMs || Date.now(),
+        redeemedAt: null,
+        redeemedByClientId: null,
+        redeemedByDeviceFingerprint: null,
+        lockedDeviceId: null,
+        status: 'active',
+        note: 'Signed 15-minute time-locked 30-Day Pro code',
+      };
+      store.vouchers.unshift(voucher);
+    } else {
+      return { ok: false, error: 'Invalid activation voucher code.' };
+    }
   }
 
   if (voucher.status === 'redeemed') {

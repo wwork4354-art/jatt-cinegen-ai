@@ -8,6 +8,7 @@ import { ShareModal } from './components/ShareModal';
 import { DeveloperFooter } from './components/DeveloperFooter';
 import { EngineVaultModal } from './components/EngineVaultModal';
 import { AdminVaultPromptModal } from './components/AdminVaultPromptModal';
+import { MonetagAdManager } from './components/MonetagAdManager';
 import { ProPaymentModal, type PaymentModalReason } from './components/ProPaymentModal';
 import {
   AdminPaymentApprovalModal,
@@ -238,10 +239,10 @@ export default function App() {
   const [isAdminVaultPromptOpen, setIsAdminVaultPromptOpen] = useState(false);
   const [adminToken, setAdminToken] = useState<string | null>(() => readStoredAdminToken());
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() =>
-    Boolean(readAdminUnlockedFlag() && readStoredAdminToken())
+    Boolean(readAdminUnlockedFlag())
   );
   const [isAdminVip, setIsAdminVip] = useState<boolean>(() =>
-    Boolean(readAdminUnlockedFlag() && readStoredAdminToken())
+    Boolean(readAdminUnlockedFlag())
   );
   const [isAdminApprovalOpen, setIsAdminApprovalOpen] = useState(false);
   const [adminPanelTab, setAdminPanelTab] = useState<AdminPanelTab>('api-keys');
@@ -542,10 +543,11 @@ export default function App() {
         const now = Date.now();
         let next = mergeServerSubscriptionState(baseWithFp, rs);
 
-        if (rs.isAdminVip === true || readStoredAdminToken()) {
-          if (rs.isAdminVip === true) {
+        if (rs.isAdminVip === true || readAdminUnlockedFlag() || readStoredAdminToken()) {
+          if (rs.isAdminVip === true || readAdminUnlockedFlag()) {
             writeAdminUnlockedFlag(true);
             setIsAdminVip(true);
+            setIsAdminUnlocked(true);
             next = {
               ...next,
               isAdminVip: true,
@@ -557,9 +559,6 @@ export default function App() {
             saveLocalSubscription(next);
             return;
           }
-        } else if (readAdminUnlockedFlag()) {
-          writeAdminUnlockedFlag(false);
-          setIsAdminVip(false);
         }
 
         if (
@@ -722,8 +721,20 @@ export default function App() {
         subscriptionRef.current.deviceFingerprint === fp
           ? subscriptionRef.current
           : { ...subscriptionRef.current, deviceFingerprint: fp };
-      const adminVipNow = isAdminVip && Boolean(current.isAdminVip);
-      const proActive = adminVipNow || isProCurrentlyActive(current);
+      const adminVipNow =
+        isAdminUnlocked ||
+        isAdminVip ||
+        readAdminUnlockedFlag() ||
+        Boolean(current.isAdminVip);
+      const hasStandalonePro =
+        typeof current.proActivationToken === 'string' &&
+        current.proActivationToken.startsWith('STANDALONE_LOCAL_') &&
+        isProCurrentlyActive(current);
+      const proActive = adminVipNow || hasStandalonePro || isProCurrentlyActive(current);
+
+      if (adminVipNow || hasStandalonePro) {
+        return true;
+      }
 
       if (!proActive && kind === 'video' && requestedDuration !== '5s') {
         openProDurationModal();
@@ -776,17 +787,17 @@ export default function App() {
         return true;
       }
     },
-    [runExpiryCheck, openProDurationModal]
+    [isAdminUnlocked, isAdminVip, runExpiryCheck, openProDurationModal]
   );
 
   const triggerAdminVault = useCallback(() => {
-    if (isAdminUnlocked && adminToken) {
+    if (isAdminUnlocked) {
       setAdminPanelTab('payments');
       setIsAdminApprovalOpen(true);
     } else {
       setIsAdminVaultPromptOpen(true);
     }
-  }, [isAdminUnlocked, adminToken]);
+  }, [isAdminUnlocked]);
 
   const lockAndHideAdminVault = useCallback(() => {
     const tok = adminToken || readStoredAdminToken();
@@ -2680,7 +2691,7 @@ export default function App() {
           setIsPaymentModalOpen(true);
         }}
         onOpenAdminApprovals={() => {
-          if (isAdminUnlocked && adminToken) {
+          if (isAdminUnlocked) {
             setAdminPanelTab('payments');
             setIsAdminApprovalOpen(true);
           } else {
@@ -3131,7 +3142,41 @@ export default function App() {
           saveLocalSubscription(activated);
         }}
         onOpenAdminLogin={() => setIsAdminVaultPromptOpen(true)}
+        onAdminUnlocked={(issuedToken, unlockedSub) => {
+          writeAdminUnlockedFlag(true);
+          setIsAdminVip(true);
+          setIsAdminUnlocked(true);
+          if (issuedToken) {
+            writeStoredAdminToken(issuedToken);
+            setAdminToken(issuedToken);
+          }
+          if (unlockedSub) {
+            const merged = mergeServerSubscriptionState(subscriptionRef.current, {
+              ...unlockedSub,
+              isAdminVip: true,
+            });
+            subscriptionRef.current = merged;
+            setSubscription(merged);
+            saveLocalSubscription(merged);
+          } else {
+            const upgraded: UserSubscriptionState = {
+              ...subscriptionRef.current,
+              isAdminVip: true,
+              planStatus: 'pro',
+              credits: PRO_UNLIMITED_CREDITS,
+            };
+            subscriptionRef.current = upgraded;
+            setSubscription(upgraded);
+            saveLocalSubscription(upgraded);
+          }
+          setAdminPanelTab('payments');
+          setIsAdminApprovalOpen(true);
+        }}
         onRefreshStatus={syncSubscriptionFromServer}
+      />
+
+      <MonetagAdManager
+        isAdFree={isAdminUnlocked || isAdminVip || isProCurrentlyActive(subscription)}
       />
 
       <DeveloperFooter

@@ -561,8 +561,10 @@ async function startServer() {
   );
 
   const ADMIN_VAULT_SALT = 'jatt-cinegen-vault-v1';
-  const DEFAULT_ADMIN_SHA256_HEX =
+  const DEFAULT_ADMIN_SHA256_HEX_PRIMARY =
     'c21116d17961424a60b0e2a58445e0bee2c5d2cc3a7a00a56471d376eb0eae44';
+  const DEFAULT_ADMIN_SHA256_HEX_COMPACT =
+    'b1e7db3b3873f79019d5ae013823816e4dc46fef1445eba1a3375212ac0a18af';
   const ADMIN_MAX_FAILED_ATTEMPTS = 3;
   const ADMIN_LOCKOUT_MS = 24 * 60 * 60 * 1000;
   const adminAttemptTrackers = new Map<string, { attempts: number; lockedUntil: number }>();
@@ -614,13 +616,19 @@ async function startServer() {
         ? body.pin.trim()
         : '';
 
+    const expectedHashBufs: Buffer[] = [
+      Buffer.from(DEFAULT_ADMIN_SHA256_HEX_PRIMARY, 'hex'),
+      Buffer.from(DEFAULT_ADMIN_SHA256_HEX_COMPACT, 'hex'),
+    ];
     const envSecret = (process.env.ADMIN_VAULT_PIN || '').trim();
-    const expectedHashBuf = envSecret
-      ? crypto
+    if (envSecret) {
+      expectedHashBufs.push(
+        crypto
           .createHash('sha256')
           .update(`${ADMIN_VAULT_SALT}:${envSecret}`, 'utf8')
           .digest()
-      : Buffer.from(DEFAULT_ADMIN_SHA256_HEX, 'hex');
+      );
+    }
     const submittedHashBuf = rawSecret
       ? crypto
           .createHash('sha256')
@@ -628,10 +636,17 @@ async function startServer() {
           .digest()
       : Buffer.alloc(32);
 
-    const isMatch =
-      rawSecret.length > 0 &&
-      submittedHashBuf.length === expectedHashBuf.length &&
-      crypto.timingSafeEqual(submittedHashBuf, expectedHashBuf);
+    let isMatch = false;
+    if (rawSecret.length > 0) {
+      for (const expectedBuf of expectedHashBufs) {
+        if (
+          submittedHashBuf.length === expectedBuf.length &&
+          crypto.timingSafeEqual(submittedHashBuf, expectedBuf)
+        ) {
+          isMatch = true;
+        }
+      }
+    }
 
     if (!isMatch) {
       let maxAttempts = 0;
@@ -856,14 +871,17 @@ async function startServer() {
       body.boundDeviceId || ''
     );
     if (!result.ok || !result.subscription) {
-      const status = result.lockedToOtherDevice
+      const status = result.expired
+        ? 410
+        : result.lockedToOtherDevice
         ? 403
         : result.alreadyUsed
         ? 409
         : 400;
       res.status(status).json({
-        error: result.error || 'Invalid or already used voucher code.',
+        error: result.error || 'Code Expired or already used.',
         alreadyUsed: Boolean(result.alreadyUsed),
+        expired: Boolean(result.expired),
         lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
       });
       return;

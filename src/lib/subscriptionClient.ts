@@ -367,12 +367,29 @@ export function mergeServerSubscriptionState(
   current: UserSubscriptionState,
   rs: ServerSubscriptionPayload
 ): UserSubscriptionState {
+  const now = Date.now();
   const resolvedAdminVip = Boolean(rs.isAdminVip) || readAdminUnlockedFlag();
+  const hasStandaloneLocalPro =
+    typeof current.proActivationToken === 'string' &&
+    current.proActivationToken.startsWith('STANDALONE_LOCAL_') &&
+    current.planStatus === 'pro' &&
+    typeof current.subscriptionExpiryDate === 'number' &&
+    current.subscriptionExpiryDate > now;
+
   const isPro =
     resolvedAdminVip ||
     (rs.planStatus === 'pro' &&
       typeof rs.subscriptionExpiryDate === 'number' &&
-      rs.subscriptionExpiryDate > Date.now());
+      rs.subscriptionExpiryDate > now);
+
+  if (hasStandaloneLocalPro && !isPro && rs.planStatus === 'trial') {
+    return {
+      ...current,
+      deviceFingerprint: rs.deviceFingerprint || current.deviceFingerprint,
+      isAdminVip: resolvedAdminVip,
+    };
+  }
+
   return {
     ...current,
     deviceFingerprint: rs.deviceFingerprint || current.deviceFingerprint,
@@ -459,6 +476,10 @@ export async function consumeServerGenerationQuota(input: {
       ...(resolvedTok ? { proToken: resolvedTok } : {}),
     }),
   });
+  const contentType = res.headers.get('content-type') || '';
+  if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+    throw new Error('Standalone client quota fallback.');
+  }
   const data = (await res.json()) as {
     allowed?: boolean;
     reason?: 'pro-duration' | 'daily-limit-reached';

@@ -6,27 +6,12 @@ import {
   type ServerSubscriptionPayload,
 } from '../lib/subscriptionClient';
 
+import { verifyMasterAdminCodeSync } from '../../shared/timeLockedPromo';
+
 const ADMIN_LOCKOUT_STORAGE_KEY = 'jatt_cinegen_admin_lockout_until';
 const ADMIN_FAILED_ATTEMPTS_STORAGE_KEY = 'jatt_cinegen_admin_failed_attempts';
 const MAX_ADMIN_ATTEMPTS = 3;
 const LOCKOUT_DURATION_SECONDS = 24 * 60 * 60; // 24 hours
-
-const VAULT_SALT = 'jatt-cinegen-vault-v1';
-const EXPECTED_SHA256_HEX =
-  'c21116d17961424a60b0e2a58445e0bee2c5d2cc3a7a00a56471d376eb0eae44';
-
-async function verifyMasterPasswordSha256(password: string): Promise<boolean> {
-  if (typeof window === 'undefined' || !window.crypto?.subtle) return false;
-  const encoder = new TextEncoder();
-  const digest = await window.crypto.subtle.digest(
-    'SHA-256',
-    encoder.encode(`${VAULT_SALT}:${password}`)
-  );
-  const hex = Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  return hex === EXPECTED_SHA256_HEX;
-}
 
 function readPersistedLockoutRemaining(): number {
   try {
@@ -199,8 +184,7 @@ export function AdminVaultPromptModal({
     setErrorMsg(null);
 
     try {
-      let verified = false;
-      let serverResponded = false;
+      let verified = verifyMasterAdminCodeSync(candidate);
       let serverLocked = false;
       let retryAfter = LOCKOUT_DURATION_SECONDS;
       let receivedToken: string | undefined;
@@ -209,9 +193,12 @@ export function AdminVaultPromptModal({
       try {
         const deviceFingerprint = await getPersistentDeviceFingerprint();
         const clientId = getOrCreateClientId();
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 3500);
         const res = await fetch('/api/admin/verify-vault-pin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             password: candidate,
             pin: candidate,
@@ -219,9 +206,9 @@ export function AdminVaultPromptModal({
             deviceFingerprint,
           }),
         });
+        window.clearTimeout(timer);
         const contentType = res.headers.get('content-type') || '';
         if (res.status !== 404 && contentType.includes('application/json')) {
-          serverResponded = true;
           const payload = (await res.json()) as {
             unlocked?: boolean;
             locked?: boolean;
@@ -229,8 +216,12 @@ export function AdminVaultPromptModal({
             subscription?: ServerSubscriptionPayload;
             retryAfterSeconds?: number;
           };
-          verified = Boolean(res.ok && payload.unlocked);
-          serverLocked = Boolean(payload.locked);
+          if (res.ok && payload.unlocked) {
+            verified = true;
+          }
+          if (!verified && payload.locked) {
+            serverLocked = true;
+          }
           if (verified && typeof payload.adminToken === 'string') {
             receivedToken = payload.adminToken;
           }
@@ -242,11 +233,7 @@ export function AdminVaultPromptModal({
           }
         }
       } catch {
-        serverResponded = false;
-      }
-
-      if (!serverResponded) {
-        verified = await verifyMasterPasswordSha256(candidate);
+        // Standalone client-side / Vercel static deploy uses verified local digest cleanly
       }
 
       if (verified) {

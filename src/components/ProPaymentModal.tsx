@@ -16,11 +16,13 @@ import {
 } from 'lucide-react';
 import { sanitizeUserText, validateMediaUploadFile } from '../../shared/securityShield';
 import {
+  CODE_EXPIRED_MESSAGE,
   DAILY_LIMIT_REACHED_MESSAGE,
   JAZZCASH_EASYPAISA_NUMBER,
   PRO_DURATION_DAYS,
   PRO_DURATION_LOCKED_MESSAGE,
   PRO_PRICE_PKR,
+  THIRTY_DAYS_MS,
   isValidSenderPhone,
   isValidTid,
   normalizePakMobile,
@@ -29,6 +31,13 @@ import {
   type PaymentMethod,
   type UserSubscriptionState,
 } from '../../shared/subscriptionTypes';
+import {
+  isPromoCodeUsedLocally,
+  markPromoCodeUsedLocally,
+  tryRedeemLocalCustomVoucher,
+  verifyMasterAdminCodeSync,
+  verifyTimeLockedProCode,
+} from '../../shared/timeLockedPromo';
 import { compressImageDataUrl } from '../lib/payloadCompressor';
 import {
   getCombinedDeviceId,
@@ -39,6 +48,7 @@ import {
   getProRemainingStats,
   isProCurrentlyActive,
   type LatestPaymentSummary,
+  type ServerSubscriptionPayload,
 } from '../lib/subscriptionClient';
 
 export type PaymentModalReason =
@@ -63,6 +73,10 @@ interface ProPaymentModalProps {
   ) => void;
   onRefreshStatus: () => Promise<void>;
   onOpenAdminLogin?: () => void;
+  onAdminUnlocked?: (
+    adminToken?: string,
+    subscription?: ServerSubscriptionPayload
+  ) => void;
 }
 
 export function ProPaymentModal({
@@ -75,6 +89,7 @@ export function ProPaymentModal({
   onProActivated,
   onRefreshStatus,
   onOpenAdminLogin,
+  onAdminUnlocked,
 }: ProPaymentModalProps) {
   const [copiedNumber, setCopiedNumber] = useState(false);
 
@@ -226,9 +241,9 @@ export function ProPaymentModal({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const cleanCode = normalizeVoucherCode(voucherCode);
-    if (cleanCode.length < 4) {
-      setErrorMsg('Please enter your 30-day activation code (e.g., JATT-PRO-XXXX-XXXX or ALI-30D).');
+    const rawTrimmed = voucherCode.trim();
+    if (rawTrimmed.length < 4) {
+      setErrorMsg('Please enter your activation code or Master Admin Code.');
       return;
     }
 
@@ -236,50 +251,166 @@ export function ProPaymentModal({
     try {
       const localClientId = subscription.clientId || getOrCreateClientId();
       const deviceFp = await getPersistentDeviceFingerprint();
-      const boundDeviceId = await getCombinedDeviceId(localClientId);
 
-      const res = await fetch('/api/vouchers/redeem', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: cleanCode,
-          clientId: localClientId,
-          deviceFingerprint: deviceFp,
-          boundDeviceId,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        alreadyUsed?: boolean;
-        alreadyLockedSameDevice?: boolean;
-        lockedToOtherDevice?: boolean;
-        proActivationToken?: string | null;
-        error?: string;
-        subscription?: {
-          subscriptionStartDate: number;
-          subscriptionExpiryDate: number;
-          proActivationToken?: string | null;
-        };
-      };
+      // 1. Check Master Admin Code directly (preserves @ and #; supports standalone Vercel & backend)
+      if (verifyMasterAdminCodeSync(rawTrimmed)) {
+        let receivedToken: string | undefined;
+        let receivedSub: ServerSubscriptionPayload | undefined;
+        try {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 3000);
+          const adminRes = await fetch('/api/admin/verify-vault-pin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              password: rawTrimmed,
+              pin: rawTrimmed,
+              clientId: localClientId,
+              deviceFingerprint: deviceFp,
+            }),
+          });
+          window.clearTimeout(timer);
+          if (adminRes.ok && (adminRes.headers.get('content-type') || '').includes('application/json')) {
+            const payload = (await adminRes.json()) as {
+              unlocked?: boolean;
+              adminToken?: string;
+              subscription?: ServerSubscriptionPayload;
+            };
+            if (payload.unlocked) {
+              receivedToken = payload.adminToken;
+              receivedSub = payload.subscription;
+            }
+          }
+        } catch {
+          // Standalone client-side mode proceeds cleanly
+        }
 
-      if (!res.ok || !data.ok || !data.subscription) {
-        setErrorMsg(data.error || 'Code already used or invalid activation code.');
+        setVoucherCode('');
+        onClose();
+        onAdminUnlocked?.(receivedToken, receivedSub);
         return;
       }
 
-      const issuedToken =
-        data.proActivationToken ?? data.subscription.proActivationToken ?? null;
-      setVoucherCode('');
-      setSuccessMsg(
-        '1-Month Pro Access (30 Days) activated! This single-use code is now permanently marked USED on your device.'
-      );
-      onProActivated(
-        data.subscription.subscriptionStartDate,
-        data.subscription.subscriptionExpiryDate,
-        issuedToken
-      );
+      const cleanCode = normalizeVoucherCode(rawTrimmed);
+      if (cleanCode.length < 4) {
+        setErrorMsg('Please enter a valid 30-day activation code (e.g., JATT-... or ALI-30D).');
+        return;
+      }
+
+      // 2. Cryptographically Signed 15-Minute Time-Locked Promo Code validation (standalone + server)
+      const timeLocked = verifyTimeLockedProCode(cleanCode, Date.now());
+      if (timeLocked.isTimeLockedFormat) {
+        if (!timeLocked.valid) {
+          setErrorMsg(timeLocked.error || CODE_EXPIRED_MESSAGE);
+          return;
+        }
+        if (isPromoCodeUsedLocally(timeLocked.normalizedCode)) {
+          setErrorMsg('Code Expired — this single-use code has already been redeemed on this device.');
+          return;
+        }
+      }
+
+      // 3. Best-effort backend single-use voucher check when server API is available
+      const boundDeviceId = await getCombinedDeviceId(localClientId);
+      let serverHandled = false;
+      try {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 3500);
+        const res = await fetch('/api/vouchers/redeem', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            code: cleanCode,
+            clientId: localClientId,
+            deviceFingerprint: deviceFp,
+            boundDeviceId,
+          }),
+        });
+        window.clearTimeout(timer);
+
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status !== 404 && contentType.includes('application/json')) {
+          serverHandled = true;
+          const data = (await res.json()) as {
+            ok?: boolean;
+            alreadyUsed?: boolean;
+            expired?: boolean;
+            proActivationToken?: string | null;
+            error?: string;
+            subscription?: {
+              subscriptionStartDate: number;
+              subscriptionExpiryDate: number;
+              proActivationToken?: string | null;
+            };
+          };
+
+          if (!res.ok || !data.ok || !data.subscription) {
+            if (timeLocked.isTimeLockedFormat && (data.alreadyUsed || data.expired)) {
+              markPromoCodeUsedLocally(timeLocked.normalizedCode);
+            }
+            setErrorMsg(data.error || 'Code Expired or already used.');
+            return;
+          }
+
+          if (timeLocked.isTimeLockedFormat) {
+            markPromoCodeUsedLocally(timeLocked.normalizedCode);
+          } else {
+            markPromoCodeUsedLocally(cleanCode);
+          }
+
+          const issuedToken =
+            data.proActivationToken ?? data.subscription.proActivationToken ?? null;
+          setVoucherCode('');
+          setSuccessMsg(
+            '1-Month Pro Access (30 Days) activated! Ads removed & unlimited 10-Minute 4K videos unlocked.'
+          );
+          onProActivated(
+            data.subscription.subscriptionStartDate,
+            data.subscription.subscriptionExpiryDate,
+            issuedToken
+          );
+          return;
+        }
+      } catch {
+        serverHandled = false;
+      }
+
+      // 4. Standalone client-side Vercel activation (no external database needed)
+      if (!serverHandled && timeLocked.isTimeLockedFormat && timeLocked.valid) {
+        markPromoCodeUsedLocally(timeLocked.normalizedCode);
+        const start = Date.now();
+        const expiry = start + THIRTY_DAYS_MS;
+        setVoucherCode('');
+        setSuccessMsg(
+          '1-Month Pro Access (30 Days) activated! Ads removed & unlimited 10-Minute 4K videos unlocked.'
+        );
+        onProActivated(start, expiry, `STANDALONE_LOCAL_${timeLocked.normalizedCode}`);
+        return;
+      }
+
+      if (!serverHandled) {
+        const localCustom = tryRedeemLocalCustomVoucher(cleanCode);
+        if (localCustom.found) {
+          if (!localCustom.ok) {
+            setErrorMsg(localCustom.error || CODE_EXPIRED_MESSAGE);
+            return;
+          }
+          const start = Date.now();
+          const expiry = start + THIRTY_DAYS_MS;
+          setVoucherCode('');
+          setSuccessMsg(
+            '1-Month Pro Access (30 Days) activated! Ads removed & unlimited 10-Minute 4K videos unlocked.'
+          );
+          onProActivated(start, expiry, `STANDALONE_LOCAL_${cleanCode}`);
+          return;
+        }
+      }
+
+      setErrorMsg('Invalid code or Code Expired.');
     } catch {
-      setErrorMsg('Network error verifying activation code. Please try again.');
+      setErrorMsg('Could not verify code. Please check your code and try again.');
     } finally {
       setIsRedeemingCode(false);
     }
@@ -524,9 +655,13 @@ export function ProPaymentModal({
               id="voucher-code-input"
               type="text"
               value={voucherCode}
-              onChange={(e) => setVoucherCode(normalizeVoucherCode(e.target.value))}
-              placeholder="JATT-PRO-XXXX-XXXX or ALI-30D"
-              className="min-h-[42px] flex-1 rounded-xl border border-cyan-400/30 bg-[#07090E] px-3.5 py-2 text-sm font-mono uppercase tracking-wider text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+              onChange={(e) => setVoucherCode(e.target.value.replace(/[\r\n]/g, '').slice(0, 48))}
+              placeholder="Enter Pro code (JATT-...) or Master Admin Code"
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className="min-h-[42px] flex-1 rounded-xl border border-cyan-400/30 bg-[#07090E] px-3.5 py-2 text-sm font-mono tracking-wider text-white placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
             />
             <button
               type="submit"
@@ -534,11 +669,11 @@ export function ProPaymentModal({
               className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors shrink-0 disabled:opacity-50"
             >
               <CheckCircle2 className="h-4 w-4" />
-              <span>{isRedeemingCode ? 'Activating...' : 'Activate 30 Days Pro'}</span>
+              <span>{isRedeemingCode ? 'Verifying...' : 'Unlock / Activate Code'}</span>
             </button>
           </div>
           <p className="text-[11px] text-slate-400">
-            Strict 1-time single-device code: once redeemed, it is permanently marked USED and cannot be shared on another phone or browser.
+            Supports Master Admin unlock &amp; 15-minute time-locked single-use 30-Day Pro codes (no ads once unlocked).
           </p>
         </form>
 
