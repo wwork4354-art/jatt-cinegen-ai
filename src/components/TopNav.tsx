@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { Crown, KeyRound } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 import type { UIStrings } from '../lib/i18n';
 import {
   getProRemainingStats,
@@ -174,6 +175,8 @@ export function TopNav({
               {`${Math.min(2, Math.max(0, subscription.credits))}/2 Free 5s Videos Left Today`}
             </span>
           )}
+
+          <PWAInstallButton />
 
           <button
             type="button"
